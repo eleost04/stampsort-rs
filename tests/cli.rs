@@ -179,3 +179,26 @@ fn retire_only_owned_unchanged_volumes() {
     assert_eq!(fs::read(file("_2")).unwrap(), b"edited");
     assert_eq!(fs::read(file("_3")).unwrap(), b"other");
 }
+
+#[test]
+fn checkpoint_by_content_and_bypass() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    for file in ["a.png", "b.png"] {
+        fs::write(dir.join(file), STRIP).unwrap();
+        success(dir, &["sort", file, "--cache", "scan.db", "-o", "out"]);
+        let report = fs::read_to_string(dir.join("out/report.csv")).unwrap();
+        assert_eq!(report.trim_end().ends_with("true"), file == "b.png");
+    }
+    success(
+        dir,
+        &[
+            "sort", "b.png", "--cache", "scan.db", "--no-ocr", "-o", "out",
+        ],
+    );
+    assert!(
+        fs::read_to_string(dir.join("out/report.csv"))
+            .unwrap()
+            .contains("待核验")
+    );
+}

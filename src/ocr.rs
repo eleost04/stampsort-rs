@@ -206,7 +206,16 @@ fn decision(
     }
     Ok(Some(date))
 }
-pub struct Reader([Mutex<Session>; 2]);
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct Reading {
+    pub time: Option<NaiveDateTime>,
+    pub size: (u32, u32),
+    pub votes: Vec<String>,
+}
+pub struct Reader {
+    sessions: [Mutex<Session>; 2],
+    pub cache: Option<crate::cache::Cache>,
+}
 impl Reader {
     pub fn new() -> Result<Self> {
         let name = if cfg!(windows) {
@@ -237,21 +246,32 @@ impl Reader {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(Mutex::new(b.commit_from_memory(data)?))
         }
-        Ok(Self([
-            session(include_bytes!("../models/watermark.onnx"))?,
-            session(include_bytes!("../models/candidate.onnx"))?,
-        ]))
+        Ok(Self {
+            cache: None,
+            sessions: [
+                session(include_bytes!("../models/watermark.onnx"))?,
+                session(include_bytes!("../models/candidate.onnx"))?,
+            ],
+        })
     }
     fn view(&self, row: &RgbImage, net: usize, m: usize) -> Result<Vec<Vote>> {
         let tensor = Tensor::from_array(([1usize, 3, 32, 192], features(row, m)))?;
-        let mut guard = self.0[net].lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.sessions[net].lock().unwrap_or_else(|e| e.into_inner());
         let out = guard.run(ort::inputs![tensor])?;
         ensure!(out.len() == 2, "需要双网络模型");
         (0..2)
             .map(|i| decode(out[i].try_extract_tensor::<f32>()?.1))
             .collect()
     }
+    #[cfg(test)]
     pub fn read(&self, image: &RgbImage) -> Result<Option<NaiveDateTime>> {
+        Ok(self.scan(image)?.time)
+    }
+    pub fn scan(&self, image: &RgbImage) -> Result<Reading> {
+        let mut reading = Reading {
+            size: image.dimensions(),
+            ..Default::default()
+        };
         let crop;
         let row = match image.dimensions() {
             (530, 100) => image,
@@ -259,12 +279,14 @@ impl Reader {
                 crop = image::imageops::crop_imm(image, 190, 1550, 530, 100).to_image();
                 &crop
             }
-            _ => return Ok(None),
+            _ => return Ok(reading),
         };
         let (a, b) = rayon::join(|| self.view(row, 0, 0), || self.view(row, 1, 5));
         let mut votes = a?;
         votes.extend(b?);
-        decision(&votes, |n, m| self.view(row, n, m))
+        reading.time = decision(&votes, |n, m| self.view(row, n, m))?;
+        reading.votes = votes.into_iter().map(|v| v.label).collect();
+        Ok(reading)
     }
 }
 #[cfg(test)]

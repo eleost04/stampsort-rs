@@ -37,6 +37,7 @@ pub struct Options {
     pub dpi: u32,
     pub quality: u8,
     pub workers: usize,
+    pub deduplicate: bool,
     pub no_auto_update: bool,
     pub update_source: String,
     #[serde(skip)]
@@ -77,6 +78,7 @@ impl Default for Options {
             dpi: 300,
             quality: 95,
             workers: 0,
+            deduplicate: true,
             no_auto_update: false,
             update_source: "auto".into(),
             crop_top: -1,
@@ -135,12 +137,23 @@ impl Options {
     }
     pub fn parallel(&self) -> usize {
         let n = std::thread::available_parallelism().map_or(2, usize::from);
-        if self.workers == 0 {
-            n.clamp(1, 3)
-        } else {
-            self.workers.min(8)
-        }
+        concurrency(self.workers, n, crate::native::free_mib())
     }
+}
+fn concurrency(workers: usize, threads: usize, mib: Option<usize>) -> usize {
+    let desired = if workers == 0 {
+        threads.div_ceil(3).clamp(1, 4)
+    } else {
+        workers.min(6)
+    };
+    let capacity = mib.map_or(3, |free| free.saturating_sub(1024) / 512);
+    desired.min(capacity).min(threads).max(1)
+}
+#[test]
+fn desktop_limits() {
+    assert_eq!(concurrency(0, 12, Some(8192)), 4);
+    assert_eq!(concurrency(6, 12, Some(8192)), 6);
+    assert_eq!(concurrency(6, 12, Some(1300)), 1);
 }
 fn validate_template(t: &str) -> Result<()> {
     ensure!(
@@ -246,6 +259,7 @@ pub struct Row {
     pub time: String,
     pub source: String,
     pub raw: String,
+    pub cached: bool,
     pub sorted: PathBuf,
     pub print: PathBuf,
     pub err: String,
@@ -273,15 +287,64 @@ struct Export<'a> {
     temp: TempDir,
     groups: BTreeMap<(String, String, bool), Pages>,
 }
+// Keep CPU-intensive work parallel, then commit names and pages in input order.
+#[derive(Default)]
+struct Prepared {
+    data: Vec<u8>,
+    encoded: Vec<u8>,
+    bleed: Option<Vec<u8>>,
+    top: u32,
+    ratio: f64,
+    portrait: bool,
+}
+fn prepare(o: &Options, p: &mut Photo, reader: Option<&Reader>) -> Result<Prepared> {
+    let (data, decoded) = p.load(reader, false)?;
+    let mut out = Prepared::default();
+    if p.date().is_none() {
+        if o.copy_review {
+            out.data = data
+        }
+        return Ok(out);
+    }
+    let mark = |bytes: Vec<u8>| {
+        if o.no_mark {
+            Ok(bytes)
+        } else {
+            photo::mark(&bytes, p)
+        }
+    };
+    if o.mode != "sort" {
+        let img = match decoded {
+            Some(im) => im,
+            None => photo::decode(&data)?,
+        };
+        let (im, top, ratio) = print::layout(&img, o);
+        drop(img);
+        out.top = top;
+        out.ratio = ratio;
+        out.portrait = im.height() > im.width();
+        let encode = |img| mark(print::jpeg(img, o.quality, o.dpi)?);
+        out.encoded = encode(&im)?;
+        if !o.no_jpg && o.bleed > 0. {
+            out.bleed = Some(encode(&print::bleed(&im, o.bleed))?);
+        }
+    }
+    if o.mode != "print" {
+        out.data = mark(data)?;
+    }
+    Ok(out)
+}
 impl Export<'_> {
-    fn one(&mut self, p: &Photo, r: &mut Row) -> Result<()> {
+    fn one(&mut self, p: &Photo, r: &mut Row, prepared: Prepared) -> Result<()> {
         let o = self.o;
-        ensure!(p.status == "ready", "{}", p.err);
-        let data = photo::read_bytes(&p.path)?;
-        ensure!(
-            Some(photo::hash(&data)) == p.fingerprint,
-            "识别后文件发生变化，请重新添加"
-        );
+        let Prepared {
+            data,
+            encoded,
+            bleed,
+            top,
+            ratio,
+            portrait,
+        } = prepared;
         let orig = Path::new(&p.name);
         let origstem = safe_name(&orig.file_stem().unwrap_or_default().to_string_lossy());
         let mut stem = match p.date() {
@@ -302,13 +365,6 @@ impl Export<'_> {
             .to_string_lossy()
             .to_ascii_lowercase();
         let ext = if ext == "jpeg" { "jpg" } else { &ext };
-        let mark = |b: &[u8]| {
-            if o.no_mark {
-                Ok(b.to_vec())
-            } else {
-                photo::mark(b, p)
-            }
-        };
         // A failed read is never a reason to move an archive photo or send it to the printer.
         if p.date().is_none() {
             r.warnings.push("待核验，原文件未移动，未生成打印页".into());
@@ -318,13 +374,7 @@ impl Export<'_> {
             return Ok(());
         }
         if o.mode != "print" {
-            r.sorted = save(
-                &self.root,
-                &render(&o.sort_template, p),
-                &stem,
-                ext,
-                &mark(&data)?,
-            )?;
+            r.sorted = save(&self.root, &render(&o.sort_template, p), &stem, ext, &data)?;
             stem = r.sorted.file_stem().unwrap().to_string_lossy().into_owned();
         }
         if o.mode != "sort" {
@@ -334,27 +384,22 @@ impl Export<'_> {
             } else {
                 render(&o.print_template, p)
             };
-            let img = photo::decode(&data)?;
-            let (im, top, ratio) = print::layout(&img, o);
-            drop(img);
             r.crop = top;
             r.squash = ratio * 100.;
-            let encoded = mark(&print::jpeg(&im, o.quality, o.dpi)?)?;
             let file = if o.no_jpg {
                 let file = self.temp.path().join(format!("{}.jpg", p.id));
                 fs::write(&file, encoded)?;
                 file
             } else {
                 r.print = save(&self.root, &dir, &format!("{stem}_6寸"), "jpg", &encoded)?;
-                if o.bleed > 0. {
-                    let b = print::bleed(&im, o.bleed);
+                if let Some(b) = bleed {
                     let prefix = r.print.file_stem().unwrap().to_string_lossy();
                     save(
                         &self.root,
                         &dir,
                         &format!("{prefix}_出血{}%", o.bleed),
                         "jpg",
-                        &mark(&print::jpeg(&b, o.quality, o.dpi)?)?,
+                        &b,
                     )?;
                 }
                 self.root.join(&r.print)
@@ -365,10 +410,7 @@ impl Export<'_> {
                 } else {
                     (render(&o.pdf_template, p), p.time[..10].to_owned())
                 };
-                let group = self
-                    .groups
-                    .entry((pdfdir, day, im.height() > im.width()))
-                    .or_default();
+                let group = self.groups.entry((pdfdir, day, portrait)).or_default();
                 group.files.insert(file);
                 if !o.no_jpg {
                     group.dirs.insert(self.root.join(dir));
@@ -523,27 +565,32 @@ pub fn run(
         groups: BTreeMap::new(),
     };
     let mut sum = Summary::default();
+    let workers = o.parallel();
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(o.parallel().max(2))
+        .num_threads(workers.max(2))
         .build()?;
-    for chunk in photos.chunks_mut(o.parallel()) {
+    for chunk in photos.chunks_mut(workers) {
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
-        pool.install(|| {
+        let results: Vec<_> = pool.install(|| {
             chunk
                 .par_iter_mut()
-                .filter(|p| p.status.is_empty())
-                .for_each(|p| p.detect(reader))
+                .map(|p| {
+                    ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                    prepare(o, p, reader)
+                })
+                .collect()
         });
-        for p in chunk {
+        for (p, result) in chunk.iter().zip(results) {
             ensure!(!cancel.load(Ordering::Relaxed), "已取消");
             let mut row = Row {
                 name: p.name.clone(),
                 time: p.time.clone(),
                 source: p.source.clone(),
                 raw: p.raw.clone(),
+                cached: p.cached,
                 ..Default::default()
             };
-            match export.one(p, &mut row) {
+            match result.and_then(|out| export.one(p, &mut row, out)) {
                 Ok(()) => {
                     if p.date().is_none() {
                         sum.unknown += 1
@@ -582,6 +629,7 @@ pub fn run(
             "裁顶px",
             "主体压缩%",
             "备注",
+            "识别缓存",
         ])?;
         for (i, r) in sum.results.iter().enumerate() {
             let note = if r.err.is_empty() {
@@ -607,6 +655,7 @@ pub fn run(
                 r.crop.to_string(),
                 format!("{:.2}", r.squash),
                 text(&note),
+                r.cached.to_string(),
             ])?;
         }
         atomic(&target(&export.root, Path::new(&name))?, &csv.into_inner()?)?;

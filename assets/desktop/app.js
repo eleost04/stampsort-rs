@@ -83,6 +83,8 @@ function render() {
 
   // 统计
   const st = [`<span>共 <b>${counts.total}</b> 张</span>`];
+  const hits = items.filter(it => it.cached).length;
+  if (hits) st.push(`缓存命中 <b>${hits}</b> 张`);
   if (counts.pending) st.push(`<span class="run"><span class="spinner sm"></span>识别中 <b>${counts.pending}</b>${state.rate ? ` · 每秒 ${state.rate.toFixed(1)} 张` : ""}</span>`);
   if (counts.bad) st.push(`<span class="bad">待核验 <b>${counts.bad}</b></span>`);
   $("stats").innerHTML = st.join("");
@@ -150,7 +152,7 @@ function card(it) {
     el = document.createElement("div");
     el.tabIndex = 0;
     el.dataset.id = it.id;
-    el.innerHTML = `<div class="thumb"><img alt="" draggable="false"></div>
+    el.innerHTML = `<div class="thumb"><img loading="lazy" decoding="async" alt="" draggable="false"></div>
       <div class="meta"><span class="time"></span><span class="src"></span><span class="name"></span></div>
       <button class="rm" title="移出列表（不会删除原图）">${ICON("close")}</button>`;
     el.classList.add("enter");
@@ -219,8 +221,8 @@ function renderSettings(s) {
   // 识别
   const sel = $("workersSel");
   if (sel.options.length === 0) {
-    sel.add(new Option(`自动（${state.cpu || "?"} 张，自动控制并行数）`, "0"));
-    for (const n of [1, 2, 3, 4, 6, 8]) sel.add(new Option(`${n} 张`, String(n)));
+    sel.add(new Option(`均衡（自动，当前 ${state.cpu || "?"} 张）`, "0"));
+    for (const n of [1, 2, 3, 4, 6]) sel.add(new Option(({1:"节能（1 张）",6:"极速（最多 6 张）"})[n] || `${n} 张`, String(n)));
     sel.value = String(s.workers || 0);
   }
   $("verText").textContent = state.version || "";

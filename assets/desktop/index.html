@@ -241,7 +241,8 @@
     </section>
     <section>
       <h3>识别</h3>
-      <div class="set-row"><span>同时识别</span><select class="select" data-num="workers" id="workersSel"></select></div>
+      <div class="set-row"><span>并行处理</span><select class="select" data-num="workers" id="workersSel"></select></div>
+      <div class="set-row"><span></span><label class="switch"><input type="checkbox" data-bool="deduplicate"><span class="track"></span>导出时去重<small>文件内容和确认时间都相同的照片只导出一次，保留原件。</small></label></div>
       <div class="set-row"><span>水印识别</span><span>双模型并行 · 3 和 8 专项核验</span></div>
       <p class="hint">适用于 2400 × 1800 横版照片左下角时间行。只认画面中的时间，读数冲突或不可靠时请手动核验。待核验照片不参与打印。</p>
     </section>

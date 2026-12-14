@@ -108,7 +108,7 @@ impl App {
         let update = self.update.lock().unwrap().clone();
         json!({"items":items,"pending":pending,"export":export,"settings":settings,"ocr":self.model.is_some(),"ocrError":self.ocr_error,"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"cpu":Options::default().parallel(),"workers":settings.parallel(),"rate":*self.rate.lock().unwrap(),"native":cfg!(windows),"update":update})
     }
-    fn schedule(self: &Shared, mut list: Vec<Photo>) {
+    fn schedule(self: &Shared, mut list: Vec<Photo>, refresh: bool) {
         if list.is_empty() {
             return;
         }
@@ -122,7 +122,18 @@ impl App {
                 if !app.items.lock().unwrap().contains_key(&p.id) {
                     return;
                 }
-                p.detect(app.model.as_deref());
+                let result = p.load(app.model.as_deref(), refresh).and_then(|_| {
+                    if let Some(c) = app.model.as_ref().and_then(|r| r.cache.as_ref())
+                        && let Some(value) = c.manual(&p.fingerprint.unwrap())?
+                    {
+                        p.edit(&value)?;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    p.status = "error".into();
+                    p.err = format!("{e:#}");
+                }
                 if let Some(item) = app.items.lock().unwrap().get_mut(&p.id) {
                     *item = p.clone()
                 }
@@ -163,7 +174,7 @@ impl App {
         drop(items);
         let result = json!({"added":new.len(),"dup":dup,"warnings":warnings});
         self.changed();
-        self.schedule(new);
+        self.schedule(new, false);
         Ok(result)
     }
     fn export(self: &Shared) -> Result<Value> {
@@ -184,6 +195,10 @@ impl App {
         ensure!(list.iter().all(|p| p.status != "pending"), "请等待识别结束");
         let total = list.len();
         list.retain(|p| p.status == "ready" && (o.mode != "print" || p.date().is_some()));
+        if o.deduplicate {
+            let mut seen = HashSet::new();
+            list.retain(|p| seen.insert((p.fingerprint, p.time.clone())));
+        }
         ensure!(!list.is_empty(), "没有可以导出的照片，请先核验水印时间");
         let mut status = self.export.lock().unwrap();
         ensure!(status["running"] != true, "已经在导出");
@@ -386,10 +401,16 @@ impl App {
                 ensure!(item.status != "pending", "正在识别");
                 if name.ends_with("/redetect") {
                     item.status = "pending".into();
-                    self.schedule(vec![item.clone()]);
+                    self.schedule(vec![item.clone()], true);
                 } else {
                     ensure!(item.status == "ready", "无法读取照片");
-                    item.edit(data["time"].as_str().context("缺少时间")?.trim())?;
+                    let value = data["time"].as_str().context("缺少时间")?.trim();
+                    let mut edited = item.clone();
+                    edited.edit(value)?;
+                    if let Some(c) = self.model.as_ref().and_then(|r| r.cache.as_ref()) {
+                        c.edit(&item.fingerprint.context("缺少图片指纹")?, value)?;
+                    }
+                    *item = edited;
                 }
                 self.changed();
                 Ok(json!(item))
@@ -594,8 +615,13 @@ pub fn serve(g: Gui, rt: &Runtime) -> Result<()> {
     let listener = rt.block_on(tokio::net::TcpListener::bind(&g.addr))?;
     let addr = listener.local_addr()?;
     ensure!(addr.ip().is_loopback(), "桌面模式只监听本机");
-    let (model, ocr_error) = match crate::reader(g.no_ocr) {
-        Ok(r) => (r, String::new()),
+    let (model, ocr_error) = match crate::reader(g.no_ocr, None) {
+        Ok(mut r) => {
+            if let Some(model) = r.as_mut().and_then(Arc::get_mut) {
+                model.cache = crate::cache::Cache::open(&config.join("ocr.sqlite3")).ok();
+            }
+            (r, String::new())
+        }
         Err(e) => (None, format!("{e:#}")),
     };
     let mut options: Options = fs::read(config.join("settings.json"))

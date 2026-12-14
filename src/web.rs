@@ -337,7 +337,7 @@ pub async fn serve(w: Web) -> Result<()> {
     std::fs::create_dir_all(&base)?;
     let s = Arc::new(App {
         password: w.password,
-        reader: reader(w.no_ocr)?,
+        reader: reader(w.no_ocr, None)?,
         base,
         limit: w.max_upload << 20,
         auth: Mutex::new(HashMap::new()),

@@ -98,3 +98,27 @@ pub fn window(
         }
     })
 }
+
+#[cfg(windows)]
+pub fn free_mib() -> Option<usize> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // The structure is writable and its length matches the Windows API contract.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullAvailPhys >> 20) as usize)
+}
+#[cfg(not(windows))]
+pub fn free_mib() -> Option<usize> {
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    Some(
+        s.lines()
+            .find(|l| l.starts_with("MemAvailable:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<usize>()
+            .ok()?
+            / 1024,
+    )
+}

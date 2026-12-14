@@ -1,6 +1,6 @@
 [package]
 name="stampsort-rs"
-version="0.1.1"
+version="0.1.2"
 edition="2024"
 license="MIT"
 rust-version="1.94"
@@ -21,7 +21,7 @@ csv="1"
 directories="6"
 humantime="2"
 image={version="0.25",default-features=false,features=["jpeg","png","webp","bmp","tiff","gif"]}
-jpeg-encoder="0.6"
+jpeg-encoder={version="0.6",features=["simd"]}
 ort={version="=2.0.0-rc.12",default-features=false,features=["std","load-dynamic","api-24"]}
 rayon="1"
 serde={version="1",features=["derive"]}
@@ -43,10 +43,11 @@ natord="1"
 url="2"
 encoding_rs="0.8"
 async-stream="0.3"
+rusqlite = { version = "0.37", features = ["bundled"] }
 [target.'cfg(windows)'.dependencies]
 wry="0.53"
 tao="0.34"
 rfd="0.15"
-windows-sys={version="0.61",features=["Win32_System_Console","Win32_System_DataExchange","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
+windows-sys={version="0.61",features=["Win32_System_SystemInformation","Win32_System_Console","Win32_System_DataExchange","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
 [profile.release]
 strip=true

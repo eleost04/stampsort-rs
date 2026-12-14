@@ -16,3 +16,8 @@ Thumbs.db
 __pycache__/
 .idea/
 .vscode/
+
+*.sqlite3*
+*.db
+*.db-wal
+*.db-shm

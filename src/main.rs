@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod cache;
 mod desktop;
 mod job;
 mod native;
@@ -48,6 +49,9 @@ struct Batch {
     move_files: bool,
     #[arg(long)]
     no_ocr: bool,
+    /// 启用本地识别缓存，指定 SQLite 文件
+    #[arg(long)]
+    cache: Option<PathBuf>,
     #[arg(long, default_value = "c")]
     mode: String,
     #[arg(long, default_value_t = 300)]
@@ -120,11 +124,13 @@ pub struct Gui {
     no_ocr: bool,
     paths: Vec<PathBuf>,
 }
-fn reader(disabled: bool) -> Result<Option<Arc<Reader>>> {
+fn reader(disabled: bool, path: Option<&std::path::Path>) -> Result<Option<Arc<Reader>>> {
     if disabled {
         Ok(None)
     } else {
-        Ok(Some(Arc::new(Reader::new()?)))
+        let mut r = Reader::new()?;
+        r.cache = path.map(cache::Cache::open).transpose()?;
+        Ok(Some(Arc::new(r)))
     }
 }
 fn batch(mode: &str, b: Batch) -> Result<()> {
@@ -181,7 +187,7 @@ fn batch(mode: &str, b: Batch) -> Result<()> {
     }
     ensure!(!photos.is_empty(), "没有可处理的图片");
     let total = photos.len();
-    let model = reader(b.no_ocr)?;
+    let model = reader(b.no_ocr, b.cache.as_deref())?;
     let sum = job::run(
         &o,
         &mut photos,

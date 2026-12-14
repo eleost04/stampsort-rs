@@ -21,6 +21,8 @@ pub struct Photo {
     pub clock: bool,
     pub source: String,
     pub raw: String,
+    pub votes: Vec<String>,
+    pub cached: bool,
     pub w: u32,
     pub h: u32,
     pub err: String,
@@ -34,28 +36,55 @@ pub struct Photo {
     pub fingerprint: Option<[u8; 32]>,
 }
 impl Photo {
-    pub fn detect(&mut self, reader: Option<&Reader>) {
-        self.err.clear();
-        if let Err(e) = self.scan(reader) {
-            self.status = "error".into();
-            self.err = format!("{e:#}");
-        }
-    }
-    fn scan(&mut self, reader: Option<&Reader>) -> Result<()> {
+    pub fn load(
+        &mut self,
+        reader: Option<&Reader>,
+        refresh: bool,
+    ) -> Result<(Vec<u8>, Option<RgbImage>)> {
         let bytes = read_bytes(&self.path)?;
-        self.fingerprint = Some(hash(&bytes));
-        let im = decode(&bytes)?;
-        (self.w, self.h) = im.dimensions();
-        self.auto = match reader {
-            Some(r) => r.read(&im)?,
-            None => None,
+        let key = hash(&bytes);
+        if !self.status.is_empty() && self.status != "pending" {
+            ensure!(self.status == "ready", "{}", self.err);
+            ensure!(
+                self.fingerprint == Some(key),
+                "识别后文件发生变化，请重新添加"
+            );
+            return Ok((bytes, None));
+        }
+        self.err.clear();
+        self.fingerprint = Some(key);
+        let mut decoded = None;
+        let cache = reader.and_then(|r| r.cache.as_ref());
+        let hit = cache.filter(|_| !refresh).and_then(|c| c.get(&key));
+        self.cached = hit.is_some();
+        let result = if let Some(v) = hit {
+            v
+        } else {
+            let im = decode(&bytes)?;
+            let result = if let Some(r) = reader {
+                r.scan(&im)?
+            } else {
+                crate::ocr::Reading {
+                    size: im.dimensions(),
+                    ..Default::default()
+                }
+            };
+            if let Some(c) = cache {
+                let _ = c.put(&key, &result);
+            }
+            decoded = Some(im);
+            result
         };
+        (self.w, self.h) = result.size;
+        self.auto = result.time;
+        self.votes = result.votes;
         self.raw = self
             .auto
             .map(|d| d.format("%Y.%m.%d %H:%M").to_string())
             .unwrap_or_default();
         self.status = "ready".into();
-        self.edit("")
+        self.edit("")?;
+        Ok((bytes, decoded))
     }
     pub fn edit(&mut self, s: &str) -> Result<()> {
         let (time, source, clock) = if s.is_empty() {
