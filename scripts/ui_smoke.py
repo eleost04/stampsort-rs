@@ -1,5 +1,6 @@
 """Run from the repository root with Playwright and a Linux release build."""
 from contextlib import contextmanager
+import base64
 import os
 from pathlib import Path
 import signal
@@ -68,6 +69,37 @@ with sync_playwright() as pw:
         page.locator('#reviewNow').click()
         assert page.locator('#vName').inner_text()=='icon-192.png'
         print('desktop controls passed')
+    with serve(browser, 'gui', '--no-open') as (page, req):
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.wait_for_function('typeof snapshotDT === "function"')
+        images = [base64.b64encode(p.read_bytes()).decode() for p in
+                  (img, Path("assets/web/icon-192.png"))]
+        page.evaluate("""images => {
+            const dt = new DataTransfer();
+            dt.setData("text/plain", "private chat text");
+            for (const data of images) {
+                const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                dt.items.add(new File([bytes], "same.png", {type:"image/png"}));
+            }
+            dt.items.add(new File([dt.files[0]], "clipboard", {type:"image/png"}));
+            dt.items.add(new File(["message"], "chat.txt"));
+            window.dispatchEvent(new DragEvent("drop", {dataTransfer: dt, cancelable: true}));
+        }""", images)
+        page.wait_for_selector('.card.bad')
+        page.wait_for_selector('.card:not(.bad):not(.pending)')
+        assert page.locator('.card').count() == 3
+        page.wait_for_function('diags[0]?.result === "files:3"')
+        diag = page.evaluate('JSON.stringify(diags)')
+        assert 'private chat text' not in diag and 'same.png' not in diag
+        with page.expect_response('**/api/add/urls') as response:
+            page.evaluate("""uri => {
+                const dt = new DataTransfer();
+                dt.items.add(new File(["message"], "chat.txt"));
+                dt.setData("text/html", '<img src="' + uri + '">');
+                window.dispatchEvent(new DragEvent("drop", {dataTransfer: dt}));
+            }""", img.as_uri())
+        assert response.value.json()['added'] == 1
+        print('desktop mixed chat drops passed')
     with serve(browser, 'web','--addr','127.0.0.1:0','--password','ui-smoke') as (page,req):
         check_layout(page, [(375, 812)])
         page.on('pageerror',lambda e: errors.append(str(e)))

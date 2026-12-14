@@ -687,15 +687,7 @@ pub fn serve(g: Gui, rt: &Runtime) -> Result<()> {
     if !g.no_open {
         #[cfg(windows)]
         if !g.browser {
-            let s = app.clone();
-            if let Err(e) = native::window(&url, &config, move |files| {
-                let state = s.clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = state.add(files) {
-                        state.log(&e.to_string());
-                    }
-                });
-            }) {
+            if let Err(e) = native::window(&url, &config) {
                 app.log(&e.to_string())
             }
         }

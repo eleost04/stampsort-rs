@@ -80,7 +80,7 @@
           <div class="drop-card" id="dropCard">
             <img class="prints" src="/assets/prints.svg" alt="" draggable="false">
             <h2>拖入照片，按水印时间整理</h2>
-            <p>支持照片、文件夹和 ZIP 压缩包，也可以按 <kbd>Ctrl + V</kbd> 粘贴</p>
+            <p>可从微信多选图片拖入，也支持文件夹、ZIP 和 <kbd>Ctrl + V</kbd> 粘贴</p>
             <div class="row">
               <button class="btn primary" data-pick="files"><svg class="ic"><use href="#i-image"/></svg>选择照片</button>
               <button class="btn" data-pick="folder"><svg class="ic"><use href="#i-folder"/></svg>文件夹</button>
@@ -296,7 +296,7 @@
 <dialog id="diagDlg" class="modal wide">
   <button class="icon-btn dlg-x" data-close title="关闭 (Esc)"><svg class="ic"><use href="#i-close"/></svg></button>
   <h2>拖放诊断</h2>
-  <p class="muted">从微信或其它程序拖入/粘贴后没有加入照片时，把下面的记录复制发给开发者，就能知道对方程序给了什么格式的数据。日志文件也会记录：<code id="logPath"></code></p>
+  <p class="muted">从微信或其它程序拖入/粘贴后没有加入照片时，诊断记录显示数据格式和数量，不含消息正文或图片地址。日志位置为 <code id="logPath"></code></p>
   <pre id="diagText">还没有拖放记录。先试着从微信拖一张图片进来。</pre>
   <div class="actions">
     <button class="btn primary" id="diagCopy">复制</button>

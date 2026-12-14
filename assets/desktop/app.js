@@ -360,7 +360,7 @@ function pickFallback(kind) {
 
 // upload 分批上传（每批最多 24 个或 200MB），显示进度
 async function upload(files, origin = "拖入的内容") {
-  files = files.filter((f) => /\.(jpe?g|png|zip)$/i.test(f.name) || /^image\/(jpeg|png)$/.test(f.type));
+  files = files.filter(supportedFile);
   if (!files.length) return reportAdd({}, origin);
   const total = files.reduce((s, f) => s + f.size, 0);
   const t = files.length > 6 ? toast(`正在加入 ${files.length} 个文件…`, "info", { sticky: true, progress: true }) : null;
@@ -395,7 +395,7 @@ async function upload(files, origin = "拖入的内容") {
 // 上传名称只用于展示。
 let pasteSeq = 0;
 function uploadName(f) {
-  if (f.name && f.name !== "image.png" && f.name !== "image.jpg") return f.webkitRelativePath || f.relPath || f.name;
+  if (supportedName(f.name) && f.name !== "image.png" && f.name !== "image.jpg") return f.webkitRelativePath || f.relPath || f.name;
   return `粘贴图片-${++pasteSeq}-${Math.random().toString(36).slice(2, 7)}.${f.type === "image/jpeg" ? "jpg" : "png"}`;
 }
 
@@ -455,32 +455,49 @@ function extractURLs(uri, html, text) {
 
 function snapshotDT(dt, kind) {
   // DataTransfer 在 await 之后就失效了，先同步取出所有内容
-  const entries = [], loose = [], items = [];
+  const entries = [], items = [];
+  const files = [...(dt.files || [])];
   for (const it of dt.items || []) {
     items.push({ kind: it.kind, type: it.type });
     if (it.kind !== "file") continue;
-    const en = it.webkitGetAsEntry && it.webkitGetAsEntry();
-    if (en) entries.push(en);
-    else { const f = it.getAsFile(); if (f) loose.push(f); }
+    const fallback = files[entries.length];
+    let entry, file;
+    try { entry = it.webkitGetAsEntry?.(); } catch {}
+    try { file = it.getAsFile?.(); } catch {}
+    entries.push({ entry, file: file || fallback });
   }
-  const files = [...(dt.files || [])];
   const get = (t) => { try { return dt.getData(t) || ""; } catch { return ""; } };
   const strings = { uri: get("text/uri-list"), html: get("text/html"), text: get("text/plain") };
   const diag = {
     kind, at: new Date().toLocaleString(), types: [...(dt.types || [])], items,
-    files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
-    entries: entries.map((e) => ({ name: e.name, dir: e.isDirectory })),
-    uri: strings.uri.slice(0, 600), html: strings.html.slice(0, 600), text: strings.text.slice(0, 300),
+    files: files.map((f) => ({ size: f.size, type: f.type })),
+    directories: entries.filter(({ entry }) => entry?.isDirectory).length,
+    lengths: Object.fromEntries(Object.entries(strings).map(([k, v]) => [k, v.length])),
   };
-  return { entries, loose, files, strings, diag };
+  return { entries, files, strings, diag };
+}
+
+function supportedName(name) {
+  return /\.(jpe?g|png|webp|bmp|tiff?|gif|zip)$/i.test(name);
+}
+
+function supportedFile(f) {
+  return supportedName(f.name) || /^image\/(jpeg|png)$/.test(f.type);
 }
 
 async function handleTransfer(snap, origin) {
-  let files = [...snap.loose];
-  for (const en of snap.entries) files.push(...(await readEntry(en)));
-  if (!files.length && snap.files.length) files = snap.files;
-  snap.diag.result = files.length ? `files:${files.length}` : "no-files";
-  if (files.length) return upload(files, origin);
+  // Keep each item's fallback separately so one failed entry cannot lose
+  // the rest of a batch. Different chat images can have identical names.
+  const files = [];
+  for (const { entry, file } of snap.entries) {
+    if (entry?.isDirectory) files.push(...await readEntry(entry));
+    else if (file && supportedFile(file)) files.push(file);
+    else if (entry) files.push(...await readEntry(entry));
+  }
+  files.push(...snap.files.slice(snap.entries.length).filter(supportedFile));
+  const usable = files.filter(supportedFile);
+  snap.diag.result = usable.length ? `files:${usable.length}` : "no-files";
+  if (usable.length) return upload(usable, origin);
   const urls = extractURLs(snap.strings.uri, snap.strings.html, snap.strings.text);
   snap.diag.result = urls.length ? `urls:${urls.length}` : "nothing";
   if (urls.length) {

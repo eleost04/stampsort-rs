@@ -55,11 +55,7 @@ pub fn clipboard() -> Vec<PathBuf> {
     paths
 }
 #[cfg(windows)]
-pub fn window(
-    url: &str,
-    data: &std::path::Path,
-    drop_files: impl Fn(Vec<PathBuf>) + 'static,
-) -> anyhow::Result<()> {
+pub fn window(url: &str, data: &std::path::Path) -> anyhow::Result<()> {
     use tao::{
         dpi::LogicalSize,
         event::{Event, WindowEvent},
@@ -79,12 +75,8 @@ pub fn window(
     let view = wry::WebViewBuilder::new_with_web_context(&mut ctx)
         .with_url(url)
         .with_navigation_handler(move |u| u.starts_with(&origin))
-        .with_drag_drop_handler(move |event| {
-            if let wry::DragDropEvent::Drop { paths, .. } = event {
-                drop_files(paths);
-            }
-            true
-        })
+        // Keep WebView2 external drops enabled. Wry's native handler disables
+        // DataTransfer and only forwards paths, losing chat image messages.
         .build(&window)?;
     event_loop.run(move |event, _, control| {
         let _keep = (&view, &window, &ctx);
