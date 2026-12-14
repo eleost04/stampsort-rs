@@ -20,6 +20,7 @@ impl Cache {
         let mut h = Sha256::new();
         h.update(include_bytes!("../models/watermark.onnx"));
         h.update(include_bytes!("../models/candidate.onnx"));
+        h.update(include_bytes!("../models/review.onnx"));
         h.update(include_bytes!("ocr.rs"));
         h.update(include_bytes!("photo.rs"));
         Ok(Self {

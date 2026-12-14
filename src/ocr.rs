@@ -1,4 +1,4 @@
-//! Fixed 2400×1800 template. The only metadata used by the decoder is orientation.
+//! Proportional 4:3 watermark template. The only metadata used by the decoder is orientation.
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, NaiveDateTime};
 use image::RgbImage;
@@ -123,8 +123,9 @@ struct Vote {
     digits: Vec<f32>,
 }
 fn decode(scores: &[f32]) -> Result<Vote> {
+    let steps = scores.len() / 11;
     ensure!(
-        scores.len() == 528 && scores.iter().all(|v| v.is_finite()),
+        matches!(scores.len(), 528 | 484) && scores.iter().all(|v| v.is_finite()),
         "模型输出异常"
     );
     let mut v = Vote {
@@ -133,12 +134,12 @@ fn decode(scores: &[f32]) -> Result<Vote> {
         digits: vec![],
     };
     let mut prev = 10;
-    for t in 0..48 {
+    for t in 0..steps {
         let mut best = f32::NEG_INFINITY;
         let mut next = best;
         let mut digit = 0;
         for i in 0..10 {
-            let x = scores[i * 48 + t];
+            let x = scores[i * steps + t];
             if x > best {
                 next = best;
                 best = x;
@@ -147,7 +148,7 @@ fn decode(scores: &[f32]) -> Result<Vote> {
                 next = next.max(x);
             }
         }
-        let blank = scores[480 + t];
+        let blank = scores[10 * steps + t];
         if blank > best {
             digit = 10;
         }
@@ -212,8 +213,70 @@ pub struct Reading {
     pub size: (u32, u32),
     pub votes: Vec<String>,
 }
+pub fn strip(im: &RgbImage) -> Option<RgbImage> {
+    let (w, h) = im.dimensions();
+    if (w, h) == (530, 100) {
+        return Some(im.clone());
+    }
+    if w < 1200 || w * 3 != h * 4 {
+        return None;
+    }
+    let scale = |v: u32| (v * w + 1200) / 2400;
+    let (x, y) = (scale(190), scale(1550));
+    let crop = image::imageops::crop_imm(im, x, y, scale(720) - x, scale(1650) - y).to_image();
+    if crop.dimensions() == (530, 100) {
+        Some(crop)
+    } else {
+        Some(image::imageops::resize(
+            &crop,
+            530,
+            100,
+            image::imageops::FilterType::Lanczos3,
+        ))
+    }
+}
+// Weak necessary condition, not a classifier: white strokes distributed across the row.
+fn strokes(im: &RgbImage) -> bool {
+    let low = |x, y| *im.get_pixel(x, y).0.iter().min().unwrap();
+    (0..530)
+        .filter(|&x| {
+            (2..100)
+                .filter(|&y| {
+                    let v = low(x, y);
+                    v > 180 && v.saturating_sub(low(x, y - 2)) > 15
+                })
+                .take(2)
+                .count()
+                == 2
+        })
+        .take(60)
+        .count()
+        == 60
+}
+
+fn review_tensor(row: &RgbImage) -> Vec<f32> {
+    let small = image::imageops::resize(row, 176, 32, image::imageops::FilterType::Lanczos3);
+    let mut batch = Vec::with_capacity(5 * 2 * 32 * 176);
+    for (dy, dx) in [(0, 0), (0, 1), (0, -1), (-1, 2), (1, -2)] {
+        for channel in 0..2 {
+            for y in 0..32 {
+                for x in 0..176 {
+                    let p =
+                        small.get_pixel(((x + dx + 176) % 176) as u32, ((y + dy + 32) % 32) as u32);
+                    let a = *p.0.iter().min().unwrap() as f32 / 255.;
+                    batch.push(if channel == 0 {
+                        a * 2. - 1.
+                    } else {
+                        ((a - 0.78) * 5.).clamp(-1., 1.)
+                    });
+                }
+            }
+        }
+    }
+    batch
+}
 pub struct Reader {
-    sessions: [Mutex<Session>; 2],
+    sessions: [Mutex<Session>; 3],
     pub cache: Option<crate::cache::Cache>,
 }
 impl Reader {
@@ -251,8 +314,36 @@ impl Reader {
             sessions: [
                 session(include_bytes!("../models/watermark.onnx"))?,
                 session(include_bytes!("../models/candidate.onnx"))?,
+                session(include_bytes!("../models/review.onnx"))?,
             ],
         })
+    }
+    fn review(&self, row: &RgbImage) -> Result<Option<String>> {
+        let tensor = Tensor::from_array(([5usize, 2, 32, 176], review_tensor(row)))?;
+        let mut session = self.sessions[2].lock().unwrap_or_else(|e| e.into_inner());
+        let out = session.run(ort::inputs![tensor])?;
+        let scores = out[0].try_extract_tensor::<f32>()?.1;
+        ensure!(scores.len() == 5 * 11 * 44, "复核输出尺寸异常");
+        let mut label = None;
+        let mut count = 0;
+        for block in scores.as_chunks::<{ 11 * 44 }>().0 {
+            let text = decode(block)?.label;
+            if text.len() != 12 {
+                continue;
+            }
+            if label.as_ref().is_some_and(|s| s != &text) {
+                return Ok(None);
+            }
+            let Ok(t) = NaiveDateTime::parse_from_str(&text, "%Y%m%d%H%M") else {
+                return Ok(None);
+            };
+            if !(1990..=2100).contains(&t.year()) {
+                return Ok(None);
+            }
+            label = Some(text);
+            count += 1;
+        }
+        Ok(label.filter(|_| count >= 3))
     }
     fn view(&self, row: &RgbImage, net: usize, m: usize) -> Result<Vec<Vote>> {
         let tensor = Tensor::from_array(([1usize, 3, 32, 192], features(row, m)))?;
@@ -272,20 +363,33 @@ impl Reader {
             size: image.dimensions(),
             ..Default::default()
         };
-        let crop;
-        let row = match image.dimensions() {
-            (530, 100) => image,
-            (2400, 1800) => {
-                crop = image::imageops::crop_imm(image, 190, 1550, 530, 100).to_image();
-                &crop
-            }
-            _ => return Ok(reading),
+        let Some(ref row) = strip(image) else {
+            return Ok(reading);
         };
+        if !strokes(row) {
+            return Ok(reading);
+        }
         let (a, b) = rayon::join(|| self.view(row, 0, 0), || self.view(row, 1, 5));
         let mut votes = a?;
         votes.extend(b?);
-        reading.time = decision(&votes, |n, m| self.view(row, n, m))?;
+        let scaled = !matches!(image.dimensions(), (530, 100) | (2400, 1800));
+        let mut retried = false;
+        reading.time = decision(&votes, |n, m| {
+            retried = true;
+            self.view(row, n, m)
+        })?;
+
         reading.votes = votes.into_iter().map(|v| v.label).collect();
+        if scaled || retried || reading.time.is_none() {
+            let check = self.review(row)?;
+            if let Some(time) = reading.time {
+                let label = time.format("%Y%m%d%H%M").to_string();
+                if (scaled && check.is_none()) || check.as_ref().is_some_and(|v| *v != label) {
+                    reading.time = None;
+                }
+            }
+            reading.votes.push(check.unwrap_or_default());
+        }
         Ok(reading)
     }
 }
@@ -373,6 +477,18 @@ mod tests {
                 .to_string(),
             "201706070502"
         );
-        assert_eq!(model.read(&RgbImage::new(530, 100)).unwrap(), None);
+        assert_eq!(model.review(&im).unwrap().as_deref(), Some("201706070502"));
+        let mut full = RgbImage::new(2400, 1800);
+        image::imageops::replace(&mut full, &im, 190, 1550);
+        let small =
+            image::imageops::resize(&full, 1920, 1440, image::imageops::FilterType::Triangle);
+        let v = model.scan(&small).unwrap();
+        assert_eq!(v.votes.len(), 5);
+        assert_eq!(v.time, model.read(&im).unwrap());
+        for v in [0, 128, 255] {
+            let flat = RgbImage::from_pixel(530, 100, image::Rgb([v; 3]));
+            assert!(model.scan(&flat).unwrap().votes.is_empty());
+        }
+        assert!(strip(&RgbImage::new(1200, 800)).is_none());
     }
 }

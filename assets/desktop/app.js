@@ -609,6 +609,43 @@ function openViewer(id) {
   showViewerItem();
 }
 
+function renderVotes(it) {
+  const panel = $("vVotes");
+  panel.replaceChildren();
+  const candidates = new Map();
+  (it.votes || []).forEach((value, i) => {
+    if (!/^\d{12}$/.test(value)) return;
+    if (!candidates.has(value)) candidates.set(value, new Set());
+    candidates.get(value).add(["A", "A", "B", "B", "复核"][i]);
+  });
+  const labels = [...candidates.keys()];
+  show(panel, isCheck(it) && labels.length > 0);
+  if (!isCheck(it)) return;
+  labels.forEach((value, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.append(`Alt+${index + 1} · ${[...candidates.get(value)].join("/")}  `);
+    [...value].forEach((digit, i) => {
+      button.append(({4:"-",6:"-",8:" ",10:":"})[i] || "");
+      const el = document.createElement(labels.some(s => s[i] !== digit) ? "mark" : "span");
+      el.textContent = digit;
+      button.append(el);
+    });
+    button.onclick = () => {
+      const date = `${value.slice(0,4)}-${value.slice(4,6)}-${value.slice(6,8)}`;
+      const time = `${value.slice(8,10)}:${value.slice(10)}`;
+      $("vDate").value = date;
+      $("vClock").value = time;
+      if (!$("vDate").value || !$("vClock").value) {
+        $("vDate").value = $("vClock").value = "";
+        toast("候选时间无效，请手动填写", "err");
+      }
+    };
+    panel.append(button);
+  });
+}
+
 function showViewerItem() {
   const it = currentItem();
   if (!it) { viewer.close(); return; }
@@ -617,11 +654,17 @@ function showViewerItem() {
   $("vPos").textContent = `${idx + 1} / ${order.length}`;
   $("vPrev").disabled = idx <= 0;
   $("vNext").disabled = idx < 0 || idx === order.length - 1;
+  const canCrop = (it.w === 530 && it.h === 100) || (it.w >= 1200 && it.w * 3 === it.h * 4);
+  $("vStrip").disabled = !canCrop;
+  if (isCheck(it) && canCrop) vKind = "strip";
+  else if (vKind === "strip") vKind = "orig";
+  document.querySelector(`input[name=vkind][value="${vKind}"]`).checked = true;
+  renderVotes(it);
   loadViewerImage(it);
   const src = $("vSrc");
   if (it.status === "ready") {
     src.innerHTML = `<span class="src ${it.source}">${SRC[it.source] || ""}</span><span class="raw"></span>`;
-    src.querySelector(".raw").textContent = it.raw ? `识别到「${it.raw}」` : it.source === "none" ? "左下角没找到时间，请手动填写" : "";
+    src.querySelector(".raw").textContent = it.raw ? `识别到「${it.raw}」` : it.source === "none" ? "请对照水印，选择候选或手动填写" : "";
   } else src.innerHTML = `<span class="src error">${it.status === "pending" ? "识别中" : "打不开"}</span>`;
   $("vDate").value = it.time ? it.time.slice(0, 10) : "";
   $("vClock").value = it.time && it.clock ? it.time.slice(11, 16) : "";
@@ -633,6 +676,7 @@ function showViewerItem() {
 
 function loadViewerImage(it) {
   const img = $("vImg"), wrap = $("vImgWrap");
+  wrap.classList.toggle("strip", vKind === "strip");
   wrap.classList.toggle("print", vKind === "print");
   show($("vPaper"), vKind === "print");
   if (it.status !== "ready") {
@@ -665,6 +709,11 @@ document.querySelectorAll("input[name=vkind]").forEach((r) => r.addEventListener
   if (it) loadViewerImage(it);
 }));
 viewer.addEventListener("keydown", (e) => {
+  if (e.altKey && /^[1-5]$/.test(e.key) && isCheck(currentItem() || {})) {
+    e.preventDefault();
+    $("vVotes").children[Number(e.key) - 1]?.click();
+    return;
+  }
   // 焦点在日期框里时 Esc 会被输入框吃掉，这里统一处理
   if (e.key === "Escape") { e.preventDefault(); viewer.close(); return; }
   if (e.target.matches("input") && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
