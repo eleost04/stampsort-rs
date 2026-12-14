@@ -148,6 +148,7 @@
   </main>
 
   <div class="dropmask hidden" id="dropmask"><div><svg class="drop-art"><use href="#i-drop"/></svg><b>松开即可加入</b><span>照片、文件夹、zip 都可以</span></div></div>
+  <button class="btn small hidden" id="debugStatus" aria-live="polite"></button>
   <div class="toasts" id="toasts" role="status"></div>
 </div>
 
@@ -274,8 +275,9 @@
     </section>
     <section>
       <h3>诊断</h3>
+      <div class="set-row"><span>调试模式</span><label class="switch"><input id="debugMode" type="checkbox" autocomplete="off"><span class="track"></span>显示实时导入状态<small>仅本次窗口有效，记录格式、耗时和失败阶段。</small></label></div>
       <div class="set-row"><span>排查问题</span><div class="inline"><button class="btn small" id="openLogs">打开日志文件夹</button><button class="btn small" id="diagBtn2">拖放诊断</button></div></div>
-      <p class="hint">从微信拖进来没反应时，点「拖放诊断」，把里面的记录发给开发者。</p>
+      <p class="hint">开启调试后关闭设置，再从微信拖入图片。点击左下角的调试状态查看记录。</p>
     </section>
   </div>
   <div class="dlg-foot"><button class="btn primary" data-close>完成</button></div>
@@ -296,10 +298,11 @@
 <dialog id="diagDlg" class="modal wide">
   <button class="icon-btn dlg-x" data-close title="关闭 (Esc)"><svg class="ic"><use href="#i-close"/></svg></button>
   <h2>拖放诊断</h2>
-  <p class="muted">从微信或其它程序拖入/粘贴后没有加入照片时，诊断记录显示数据格式和数量，不含消息正文或图片地址。日志位置为 <code id="logPath"></code></p>
-  <pre id="diagText">还没有拖放记录。先试着从微信拖一张图片进来。</pre>
+  <p class="muted" id="diagHint"></p>
+  <pre id="diagText" tabindex="0"></pre>
   <div class="actions">
-    <button class="btn primary" id="diagCopy">复制</button>
+    <button class="btn" id="diagClear">清空面板</button>
+    <button class="btn primary" id="diagCopy">复制诊断</button>
     <button class="btn" data-close>关闭</button>
   </div>
 </dialog>

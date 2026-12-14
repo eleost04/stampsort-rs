@@ -72,6 +72,23 @@ with sync_playwright() as pw:
     with serve(browser, 'gui', '--no-open') as (page, req):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.wait_for_function('typeof snapshotDT === "function"')
+        assert not page.locator('#debugStatus').is_visible()
+        page.locator('#setBtn').click()
+        page.get_by_role('button', name='诊断', exact=True).click()
+        page.locator('#diagBtn2').click()
+        assert '未检测到拖放' in page.locator('#diagHint').inner_text()
+        page.keyboard.press('Escape')
+        page.locator('label:has(#debugMode)').click()
+        page.keyboard.press('Escape')
+        page.evaluate("""() => {
+            window.dispatchEvent(new DragEvent("dragenter"));
+            window.dispatchEvent(new DragEvent("dragleave"));
+        }""")
+        page.locator('#debugStatus').click()
+        assert '未收到松手事件' in page.locator('#diagText').inner_text()
+        page.locator('#diagClear').click()
+        assert '尚未收到' in page.locator('#diagText').inner_text()
+        page.keyboard.press('Escape')
         images = [base64.b64encode(p.read_bytes()).decode() for p in
                   (img, Path("assets/web/icon-192.png"))]
         page.evaluate("""images => {
@@ -88,7 +105,7 @@ with sync_playwright() as pw:
         page.wait_for_selector('.card.bad')
         page.wait_for_selector('.card:not(.bad):not(.pending)')
         assert page.locator('.card').count() == 3
-        page.wait_for_function('diags[0]?.result === "files:3"')
+        page.wait_for_function('diags.at(-1)?.added === 3')
         diag = page.evaluate('JSON.stringify(diags)')
         assert 'private chat text' not in diag and 'same.png' not in diag
         with page.expect_response('**/api/add/urls') as response:
@@ -99,7 +116,37 @@ with sync_playwright() as pw:
                 window.dispatchEvent(new DragEvent("drop", {dataTransfer: dt}));
             }""", img.as_uri())
         assert response.value.json()['added'] == 1
-        print('desktop mixed chat drops passed')
+        page.wait_for_function('diags.at(-1)?.added === 1')
+        page.locator('#debugStatus').click()
+        report = page.locator('#diagText').inner_text()
+        assert '已加入 3 张' in report and 'text/html' in report and ' ms' in report
+        assert 'same.png' not in report and 'private chat' not in report and img.as_uri() not in report
+        page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+        page.locator('#diagCopy').click()
+        page.wait_for_function("document.querySelector('#diagCopy').textContent === '已复制'")
+        assert page.evaluate('navigator.clipboard.readText()') == report
+        page.keyboard.press('Escape')
+        page.route("**/api/add/upload", lambda route: route.fulfill(status=413, body='private error'))
+        page.evaluate("""() => {
+            const dt = new DataTransfer();
+            dt.items.add(new File(["x"], "private.png", {type:"image/png"}));
+            window.dispatchEvent(new DragEvent("drop", {dataTransfer: dt}));
+        }""")
+        page.wait_for_function('diags.at(-1)?.status === 413')
+        page.locator('#debugStatus').click()
+        report = page.locator('#diagText').inner_text()
+        assert '导入失败' in report and 'HTTP 413' in report and 'private' not in report
+        page.keyboard.press('Escape')
+        page.evaluate("""() => {
+            const dt = new DataTransfer();
+            dt.setData("text/plain", "private chat text");
+            document.dispatchEvent(new ClipboardEvent("paste", {clipboardData: dt}));
+        }""")
+        page.wait_for_function('diags.at(-1)?.stage === "未找到可导入的图片"')
+        page.reload()
+        page.wait_for_function('typeof snapshotDT === "function"')
+        assert not page.locator('#debugMode').is_checked()
+        print('desktop mixed chat drops and diagnostics passed')
     with serve(browser, 'web','--addr','127.0.0.1:0','--password','ui-smoke') as (page,req):
         check_layout(page, [(375, 812)])
         page.on('pageerror',lambda e: errors.append(str(e)))

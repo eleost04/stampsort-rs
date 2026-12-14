@@ -384,8 +384,10 @@ async function upload(files, origin = "拖入的内容") {
       sum.warnings.push(...(r.warnings || []));
     }
     reportAdd(sum, origin);
+    return sum;
   } catch (e) {
     toast("加入失败：" + e.message, "err");
+    return { ...sum, failed: true, status: e.status };
   } finally {
     if (t) t.remove();
   }
@@ -407,7 +409,7 @@ function xhrUpload(fd, onProgress) {
     x.onload = () => {
       let b = {};
       try { b = JSON.parse(x.responseText); } catch {}
-      x.status === 200 ? resolve(b) : reject(new Error(b.error || `HTTP ${x.status}`));
+      x.status === 200 ? resolve(b) : reject(Object.assign(new Error(b.error || `HTTP ${x.status}`), { status: x.status }));
     };
     x.onerror = () => reject(new Error("网络错误"));
     x.send(fd);
@@ -469,10 +471,9 @@ function snapshotDT(dt, kind) {
   const get = (t) => { try { return dt.getData(t) || ""; } catch { return ""; } };
   const strings = { uri: get("text/uri-list"), html: get("text/html"), text: get("text/plain") };
   const diag = {
-    kind, at: new Date().toLocaleString(), types: [...(dt.types || [])], items,
-    files: files.map((f) => ({ size: f.size, type: f.type })),
-    directories: entries.filter(({ entry }) => entry?.isDirectory).length,
-    lengths: Object.fromEntries(Object.entries(strings).map(([k, v]) => [k, v.length])),
+    kind, count: files.length, directories: entries.filter(({ entry }) => entry?.isDirectory).length,
+    types: [...new Set([...(dt.types || []), ...items.map(i => i.type)].filter(Boolean)
+      .map(t => /^(Files|image\/(jpeg|png|gif|webp|bmp|tiff)|text\/(plain|html|uri-list)|application\/zip)$/i.test(t) ? t : "其他"))],
   };
   return { entries, files, strings, diag };
 }
@@ -497,49 +498,91 @@ async function handleTransfer(snap, origin) {
   files.push(...snap.files.slice(snap.entries.length).filter(supportedFile));
   const usable = files.filter(supportedFile);
   snap.diag.result = usable.length ? `files:${usable.length}` : "no-files";
-  if (usable.length) return upload(usable, origin);
+  if (usable.length) {
+    trace("正在导入文件", snap.diag);
+    return upload(usable, origin);
+  }
   const urls = extractURLs(snap.strings.uri, snap.strings.html, snap.strings.text);
   snap.diag.result = urls.length ? `urls:${urls.length}` : "nothing";
   if (urls.length) {
-    try { reportAdd(await api("/api/add/urls", { json: { urls } }), origin); }
-    catch (e) { toast(e.message, "err"); }
-    return;
+    trace("正在读取图片地址", snap.diag);
+    const result = await api("/api/add/urls", { json: { urls } });
+    reportAdd(result, origin);
+    return result;
   }
   reportAdd({}, origin);
+  return {};
 }
 
-function logDiag(diag) {
-  diags.push(diag);
-  if (diags.length > 10) diags.shift();
-  api("/api/diag", { json: diag }).catch(() => {});
+// 只保留固定的阶段名称和汇总数字，错误正文可能包含路径或聊天链接。
+const debugging = () => $("debugMode").checked;
+function record(stage, data = {}) {
+  const d = { at: new Date().toLocaleTimeString(), stage, ...data };
+  diags.push(d);
+  if (diags.length > 60) diags.shift();
+  $("debugStatus").textContent = "调试 · " + stage;
+  if ($("diagDlg").open) renderDiag();
+}
+function trace(stage, data) {
+  if (debugging()) record(stage, data);
+}
+
+async function receiveTransfer(dt, kind) {
+  const start = performance.now();
+  const paste = kind === "paste";
+  const origin = paste ? "剪贴板" : "拖入的内容";
+  let diag = { kind }, result;
+  record(paste ? "收到粘贴" : "收到松手事件", diag);
+  try {
+    const snap = dt && snapshotDT(dt, kind);
+    if (snap) {
+      diag = snap.diag;
+      trace("已读取数据格式", diag);
+    }
+    if (paste) {
+      try {
+        const r = await api("/api/paste-native", { method: "POST" });
+        if (r.added || r.dup) {
+          result = r;
+          diag.result = "native";
+          reportAdd(r, origin);
+        }
+      } catch { trace("系统剪贴板读取失败，尝试窗口数据", diag); }
+    }
+    if (!result && snap) result = await handleTransfer(snap, origin);
+    if (!result) { result = {}; reportAdd({}, origin); }
+  } catch (e) {
+    result = { failed: true, status: e.status };
+    toast("读取失败，请查看拖放诊断", "err", { action: "拖放诊断", onAction: openDiag });
+  }
+  const stage = result.failed ? "导入失败" : result.added ? "已加入 " + result.added + " 张"
+    : result.dup ? "已跳过重复照片" : "未找到可导入的图片";
+  const summary = { ...diag, added: result.added || 0, dup: result.dup || 0,
+    warnings: result.warnings?.length || 0, status: result.status, ms: Math.round(performance.now() - start) };
+  record(stage, summary);
+  api("/api/diag", { json: { kind, failed: !!result.failed, added: summary.added, dup: summary.dup, warnings: summary.warnings, ms: summary.ms } })
+    .catch(() => trace("本机诊断日志写入失败"));
 }
 
 let dragDepth = 0;
-window.addEventListener("dragenter", (e) => { e.preventDefault(); if (dragDepth++ === 0) show($("dropmask")); });
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  if (dragDepth++ === 0) { show($("dropmask")); record("拖动进入窗口"); }
+});
 window.addEventListener("dragover", (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; });
-window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; show($("dropmask"), false); } });
+window.addEventListener("dragleave", () => {
+  if (dragDepth && --dragDepth === 0) { show($("dropmask"), false); record("离开窗口，未收到松手事件"); }
+});
 window.addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0;
   show($("dropmask"), false);
-  if (!e.dataTransfer) return;
-  const snap = snapshotDT(e.dataTransfer, "drop");
-  handleTransfer(snap, "拖入的内容").finally(() => logDiag(snap.diag));
+  receiveTransfer(e.dataTransfer, "drop");
 });
-
-document.addEventListener("paste", async (e) => {
+document.addEventListener("paste", (e) => {
   if (e.target instanceof Element && e.target.closest("input, textarea")) return;
   e.preventDefault();
-  const snap = e.clipboardData ? snapshotDT(e.clipboardData, "paste") : null;
-  // 先读系统剪贴板里的文件路径：微信/资源管理器"复制"的文件能拿到原图
-  try {
-    const r = await api("/api/paste-native", { method: "POST" });
-    if (r.added || r.dup) {
-      if (snap) { snap.diag.result = "native"; logDiag(snap.diag); }
-      return reportAdd(r, "剪贴板");
-    }
-  } catch {}
-  if (snap) handleTransfer(snap, "剪贴板").finally(() => logDiag(snap.diag));
+  receiveTransfer(e.clipboardData, "paste");
 });
 
 // ------------------------------------------------------------------ 列表操作
@@ -955,11 +998,49 @@ function confirmDlg(title, text, okText, cancelText) {
 }
 document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
 
+function renderDiag() {
+  const last = diags.at(-1);
+  let hint = "记录仅含导入状态和数据格式，复制前可在下方查看。";
+  if (!last || !diags.some(d => d.kind || d.stage.includes("窗口"))) {
+    hint = "未检测到拖放。请关闭对话框，确认微信和本软件都以普通权限运行，再试从资源管理器拖入一张图片。";
+  } else if (last.stage.includes("窗口")) {
+    hint = "已检测到拖动，但未收到松手事件。请在窗口内松开鼠标，或尝试 Ctrl+V。";
+  } else if (last.stage.startsWith("未找到")) {
+    hint = "窗口收到了数据，但没有可加入的照片。请在微信中打开原图，复制后按 Ctrl+V，或保存后再拖入。";
+  } else if (last.stage === "导入失败") {
+    hint = "请确认文件仍可读取，或将图片保存到本地后重试。";
+  }
+  $("diagHint").textContent = hint;
+  const lines = [`StampSort RS ${state.version || ""} · ${state.platform || ""} · 调试${debugging() ? "开启" : "关闭"}`];
+  if (!last) lines.push("尚未收到拖放或粘贴事件");
+  for (const d of diags.slice().reverse()) {
+    const info = [d.at, d.stage, d.kind === "paste" ? "粘贴" : d.kind === "drop" ? "拖放" : ""];
+    if (d.added != null) info.push(`加入 ${d.added} / 重复 ${d.dup} / 警告 ${d.warnings}`);
+    if (d.status) info.push("HTTP " + d.status);
+    if (debugging()) {
+      if (d.types) info.push(`格式 ${d.types.join(", ") || "无"}，文件 ${d.count}，文件夹 ${d.directories}`);
+      if (d.result) info.push(d.result);
+      if (d.ms != null) info.push(d.ms + " ms");
+    }
+    lines.push(info.filter(Boolean).join(" · "));
+  }
+  $("diagText").textContent = lines.join("\n");
+}
 function openDiag() {
-  $("diagText").textContent = diags.length ? JSON.stringify(diags.slice().reverse(), null, 2) : "还没有拖放记录。先试着从微信拖一张图片进来，或者 Ctrl+V 粘贴。";
+  renderDiag();
   $("diagDlg").showModal();
 }
-$("diagBtn2").onclick = openDiag;
+$("debugMode").checked = false;
+$("debugMode").onchange = () => {
+  show($("debugStatus"), debugging());
+  $("debugStatus").textContent = "调试 · 等待拖入或粘贴";
+};
+$("diagClear").onclick = () => {
+  diags.length = 0;
+  $("debugStatus").textContent = "调试 · 等待拖入或粘贴";
+  renderDiag();
+};
+$("debugStatus").onclick = $("diagBtn2").onclick = openDiag;
 const sections = [...document.querySelectorAll(".set-body > section")];
 function selectSettings(index) {
   sections.forEach((section, i) => {
@@ -1022,10 +1103,10 @@ $("updNotes").onclick = () => confirmDlg(`新版本 ${state.update.latest}`, sta
 $("ocrWarn").onclick = () => { $("ocrErr").textContent = state.ocrError || "未知"; $("ocrDlg").showModal(); };
 $("ocrFix").onclick = () => api("/api/help/vcredist", { method: "POST" }).catch((e) => toast(e.message, "err"));
 $("diagCopy").onclick = async () => {
-  try { await navigator.clipboard.writeText($("diagText").textContent); toast("已复制", "ok"); }
-  catch { toast("复制失败，请手动选中复制", "warn"); }
+  try { await navigator.clipboard.writeText($("diagText").textContent); $("diagCopy").textContent = "已复制"; }
+  catch { $("diagCopy").textContent = "请手动选择复制"; }
+  setTimeout(() => $("diagCopy").textContent = "复制诊断", 1800);
 };
-$("logPath").textContent = "%APPDATA%\\stampsort-rs\\stampsort.log";
 
 // 快捷键
 document.addEventListener("keydown", (e) => {

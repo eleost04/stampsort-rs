@@ -359,9 +359,23 @@ impl App {
                 Ok(json!({}))
             }
             "diag" => {
+                let kind = if data["kind"] == "paste" {
+                    "粘贴"
+                } else {
+                    "拖放"
+                };
+                let n = |key: &str| data[key].as_u64().unwrap_or_default();
+                let result = if data["failed"] == true {
+                    "失败"
+                } else {
+                    "完成"
+                };
                 self.log(&format!(
-                    "拖放类型 {} 结果 {}",
-                    data["kind"], data["result"]
+                    "{kind}{result} 加入 {} 重复 {} 警告 {} 耗时 {} ms",
+                    n("added"),
+                    n("dup"),
+                    n("warnings"),
+                    n("ms")
                 ));
                 Ok(json!({}))
             }
