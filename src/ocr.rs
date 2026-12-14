@@ -213,17 +213,23 @@ pub struct Reading {
     pub size: (u32, u32),
     pub votes: Vec<String>,
 }
+pub fn supports_strip(w: u32, h: u32) -> bool {
+    // A resizer may round either dimension. Allow at most one row of deviation.
+    (w, h) == (530, 100) || (w >= 1200 && (3 * u64::from(w)).abs_diff(4 * u64::from(h)) <= 4)
+}
+
 pub fn strip(im: &RgbImage) -> Option<RgbImage> {
     let (w, h) = im.dimensions();
     if (w, h) == (530, 100) {
         return Some(im.clone());
     }
-    if w < 1200 || w * 3 != h * 4 {
+    if !supports_strip(w, h) {
         return None;
     }
-    let scale = |v: u32| (v * w + 1200) / 2400;
-    let (x, y) = (scale(190), scale(1550));
-    let crop = image::imageops::crop_imm(im, x, y, scale(720) - x, scale(1650) - y).to_image();
+    let sx = |v: u32| (v * w + 1200) / 2400;
+    let sy = |v: u32| (v * h + 900) / 1800;
+    let (x, y) = (sx(190), sy(1550));
+    let crop = image::imageops::crop_imm(im, x, y, sx(720) - x, sy(1650) - y).to_image();
     if crop.dimensions() == (530, 100) {
         Some(crop)
     } else {
@@ -463,6 +469,27 @@ mod tests {
         assert!(check(&vs).is_none());
     }
     #[test]
+    fn rounded_dimensions() {
+        for (w, h) in [
+            (1706, 1279),
+            (1706, 1280),
+            (1707, 1280),
+            (1920, 1439),
+            (1920, 1441),
+        ] {
+            assert!(supports_strip(w, h));
+        }
+        for (w, h) in [
+            (1706, 1278),
+            (1706, 1281),
+            (1196, 897),
+            (1279, 1706),
+            (1920, 1080),
+        ] {
+            assert!(!supports_strip(w, h));
+        }
+    }
+    #[test]
     fn network() {
         let model = Reader::new().unwrap();
         let im = image::load_from_memory(include_bytes!("../tests/strip.png"))
@@ -485,6 +512,11 @@ mod tests {
         let v = model.scan(&small).unwrap();
         assert_eq!(v.votes.len(), 5);
         assert_eq!(v.time, model.read(&im).unwrap());
+        let rounded =
+            image::imageops::resize(&full, 1706, 1279, image::imageops::FilterType::Triangle);
+        let reading = model.scan(&rounded).unwrap();
+        assert_eq!(reading.votes.len(), 5);
+        assert_eq!(reading.time, model.read(&im).unwrap());
         for v in [0, 128, 255] {
             let flat = RgbImage::from_pixel(530, 100, image::Rgb([v; 3]));
             assert!(model.scan(&flat).unwrap().votes.is_empty());

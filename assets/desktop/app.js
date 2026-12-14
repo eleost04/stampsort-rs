@@ -683,7 +683,7 @@ function showViewerItem() {
   $("vPos").textContent = `${idx + 1} / ${order.length}`;
   $("vPrev").disabled = idx <= 0;
   $("vNext").disabled = idx < 0 || idx === order.length - 1;
-  const canCrop = (it.w === 530 && it.h === 100) || (it.w >= 1200 && it.w * 3 === it.h * 4);
+  const canCrop = it.canCrop;
   $("vStrip").disabled = !canCrop;
   if (isCheck(it) && canCrop) vKind = "strip";
   else if (vKind === "strip") vKind = "orig";
@@ -693,7 +693,11 @@ function showViewerItem() {
   const src = $("vSrc");
   if (it.status === "ready") {
     src.innerHTML = `<span class="src ${it.source}">${SRC[it.source] || ""}</span><span class="raw"></span>`;
-    src.querySelector(".raw").textContent = it.raw ? `识别到「${it.raw}」` : it.source === "none" ? "请对照水印，选择候选或手动填写" : "";
+    src.querySelector(".raw").textContent = it.raw ? `识别到「${it.raw}」` : it.source === "none"
+      ? !state.ocr ? "识别未启用，请检查运行库"
+        : !canCrop ? `${it.w} × ${it.h} 不符合水印模板`
+        : !it.votes?.length ? "未检测到清晰的白色水印笔画"
+        : "读数未通过核验，请对照水印填写" : "";
   } else src.innerHTML = `<span class="src error">${it.status === "pending" ? "识别中" : "打不开"}</span>`;
   $("vDate").value = it.time ? it.time.slice(0, 10) : "";
   $("vClock").value = it.time && it.clock ? it.time.slice(11, 16) : "";
