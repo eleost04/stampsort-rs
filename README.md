@@ -1,5 +1,7 @@
 # StampSort RS
 
+[![开源协议 MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 按照片上印出的年月日、时分整理照片，生成 6 寸 JPEG 和多页 PDF。Rust 实现桌面程序、命令行、网页服务、OCR 和排版。三个 ONNX 模型合计约 730 KiB，已嵌入程序，CPU 可离线识别。
 
 ## 使用
@@ -79,8 +81,12 @@ make windows
 
 Linux 下完成 make build 后，可在装有 Python Playwright 和 Chromium 的环境中执行 `python3 scripts/ui_smoke.py`。如使用已安装的 Chrome，将 CHROME_BIN 设为其完整路径。测试使用临时配置和仓库内的合成素材。
 
-## 贡献与许可
+## 贡献
 
 参见 [更新记录](CHANGELOG.md)。主分支为 main。提交 Cargo.lock，使用 Conventional Commits 标题，提交前运行 make check test。变更识别逻辑请附可公开的合成测试用例，分别报告误读和待核验数量。
 
-采用 MIT 许可。桌面和网页的 HTML、CSS、JavaScript、图标、安装模板及部分打包脚本沿用并修改自 [eleost04/stampsort](https://github.com/eleost04/stampsort)。ONNX Runtime 许可和第三方声明随二进制包提供。
+## 开源协议
+
+本项目采用 [MIT 开源协议](LICENSE)，版权归 © 2026 eleost04 所有。允许使用、修改、分发及商用。分发本软件的副本或实质性部分时，须保留原版权声明和许可声明。软件按现状提供，不附带担保。
+
+桌面和网页的 HTML、CSS、JavaScript、图标、安装模板及部分打包脚本沿用并修改自 [eleost04/stampsort](https://github.com/eleost04/stampsort)。ONNX Runtime 许可和第三方声明随二进制包提供。
