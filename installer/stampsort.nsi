@@ -110,6 +110,7 @@ Section "stampsort"
   File "${SRC}\vcruntime140.dll"
   File "${SRC}\vcruntime140_1.dll"
   File "${SRC}\README.md"
+  File "${SRC}\CHANGELOG.md"
   File "${SRC}\LICENSE"
   File "${SRC}\ORT-LICENSE.txt"
   File "${SRC}\ORT-NOTICES.txt"
@@ -123,7 +124,7 @@ Section "stampsort"
 
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${DISPLAYNAME}"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "stampsort"
+  WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "eleost04"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\stampsort.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -147,6 +148,7 @@ Section "Uninstall"
   Delete "$INSTDIR\vcruntime140.dll"
   Delete "$INSTDIR\vcruntime140_1.dll"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\CHANGELOG.md"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\ORT-LICENSE.txt"
   Delete "$INSTDIR\ORT-NOTICES.txt"
@@ -158,7 +160,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINSTKEY}"
   RMDir /r "$LOCALAPPDATA\stampsort-rs" ; 界面缓存
   ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONQUESTION "是否同时删除设置和日志？$\r$\n（包括保存位置、分类方式、记住的水印位置）" IDNO keep
+    MessageBox MB_YESNO|MB_ICONQUESTION "是否同时删除设置和日志？$\r$\n（包括保存位置、分类方式、识别缓存和人工核验记录）" IDNO keep
     RMDir /r "$APPDATA\stampsort-rs"
     keep:
   ${EndIf}

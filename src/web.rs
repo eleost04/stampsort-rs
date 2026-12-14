@@ -22,7 +22,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
@@ -120,15 +120,75 @@ pub async fn receive(
     Ok((files, opts))
 }
 struct Task {
-    dir: TempDir,
+    zip: PathBuf,
     state: Mutex<Value>,
     cancel: AtomicBool,
-    finished: Mutex<Option<Instant>>,
+    finished: Mutex<Option<SystemTime>>,
+}
+impl Task {
+    fn discard(&self) {
+        for p in [self.zip.with_extension("json"), self.zip.clone()] {
+            if let Err(e) = std::fs::remove_file(p)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("清理网页结果失败 {e}");
+            }
+        }
+    }
+    fn expired(&self, keep: Duration) -> bool {
+        self.finished
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed().unwrap_or_default() >= keep)
+    }
+}
+fn restore(base: &std::path::Path, keep: Duration) -> Result<HashMap<String, Arc<Task>>> {
+    let mut tasks = HashMap::new();
+    for file in std::fs::read_dir(base)? {
+        let path = file?.path();
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().is_none_or(|x| x != "json")
+            || id.len() != 32
+            || !id.bytes().all(|c| c.is_ascii_hexdigit())
+            || path.is_symlink()
+        {
+            continue;
+        }
+        let zip = path.with_extension("zip");
+        if !zip.is_file() || zip.is_symlink() {
+            continue;
+        }
+        let Some(state) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        if state["state"] != "done" || state["id"] != id {
+            continue;
+        }
+        let t = Task {
+            zip,
+            state: Mutex::new(state),
+            cancel: AtomicBool::new(false),
+            finished: Mutex::new(Some(path.metadata()?.modified()?)),
+        };
+        if t.expired(keep) {
+            t.discard()
+        } else {
+            tasks.insert(id.to_owned(), Arc::new(t));
+        }
+    }
+    Ok(tasks)
 }
 struct App {
     password: String,
     limit: usize,
     base: PathBuf,
+    results: PathBuf,
+    keep: Duration,
     auth: Mutex<HashMap<String, Instant>>,
     tasks: Mutex<HashMap<String, Arc<Task>>>,
     reader: Option<Arc<Reader>>,
@@ -185,12 +245,12 @@ fn make_zip(dir: &std::path::Path, dst: PathBuf) -> Result<()> {
     zip.finish()?.flush()?;
     Ok(())
 }
-fn process(t: &Task, app: &App, paths: Vec<PathBuf>, o: Options) -> Result<()> {
+fn process(t: &Task, app: &App, paths: Vec<PathBuf>, o: Options, dir: TempDir) -> Result<()> {
     let now = Instant::now();
-    let (mut photos, warnings) = photo::collect(&paths, t.dir.path(), None)?;
+    ensure!(!t.cancel.load(Ordering::Relaxed), "已取消");
+    let (mut photos, warnings) = photo::collect(&paths, dir.path(), None)?;
     ensure!(!photos.is_empty(), "没有可处理的照片");
-    *t.state.lock().unwrap() =
-        json!({"state":"running","total":photos.len(),"done":0,"warnings":warnings,"results":[]});
+    *t.state.lock().unwrap() = json!({"id":t.zip.file_stem().unwrap().to_string_lossy(),"state":"running","total":photos.len(),"done":0,"warnings":warnings,"results":[]});
     let sum = job::run(
         &o,
         &mut photos,
@@ -203,11 +263,18 @@ fn process(t: &Task, app: &App, paths: Vec<PathBuf>, o: Options) -> Result<()> {
             j["results"].as_array_mut().unwrap().push(json!(row));
         },
     )?;
-    make_zip(&o.out_dir, t.dir.path().join("result.zip"))?;
+    ensure!(!t.cancel.load(Ordering::Relaxed), "已取消");
+    let archive = dir.path().join("result.zip");
+    make_zip(&o.out_dir, archive.clone())?;
+    std::fs::rename(archive, &t.zip)?;
     let mut j = t.state.lock().unwrap();
     j["pdfs"] = json!(sum.pdfs);
-    j["state"] = json!("done");
     j["elapsed"] = json!(now.elapsed().as_secs_f64());
+    j["state"] = json!("done");
+    if let Err(e) = job::atomic(&t.zip.with_extension("json"), &serde_json::to_vec(&*j)?) {
+        j["state"] = json!("error");
+        return Err(e);
+    }
     Ok(())
 }
 async fn create(State(s): State<Shared>, body: Multipart) -> Api {
@@ -233,7 +300,7 @@ async fn create(State(s): State<Shared>, body: Multipart) -> Api {
     o.validate()?;
     let id = Uuid::new_v4().simple().to_string();
     let task = Arc::new(Task {
-        dir,
+        zip: s.results.join(format!("{id}.zip")),
         state: Mutex::new(json!({"state":"queued","done":0,"total":0})),
         cancel: AtomicBool::new(false),
         finished: Mutex::new(None),
@@ -242,18 +309,20 @@ async fn create(State(s): State<Shared>, body: Multipart) -> Api {
     tokio::spawn(async move {
         let _permit = s.queue.clone().acquire_owned().await;
         let t = task.clone();
-        let result = tokio::task::spawn_blocking(move || process(&t, &s, paths, o))
+        let result = tokio::task::spawn_blocking(move || process(&t, &s, paths, o, dir))
             .await
             .map_err(anyhow::Error::from)
             .and_then(|v| v);
         if task.cancel.load(Ordering::Relaxed) {
+            task.discard();
             task.state.lock().unwrap()["state"] = json!("cancelled")
         } else if let Err(e) = result {
+            task.discard();
             let mut j = task.state.lock().unwrap();
             j["state"] = json!("error");
             j["error"] = json!(e.to_string());
         }
-        *task.finished.lock().unwrap() = Some(Instant::now());
+        *task.finished.lock().unwrap() = Some(SystemTime::now());
     });
     Ok(Json(json!({"id":id})))
 }
@@ -262,6 +331,7 @@ fn task(s: &App, id: &str) -> Result<Arc<Task>, Failure> {
         .lock()
         .unwrap()
         .get(id)
+        .filter(|t| !t.expired(s.keep))
         .cloned()
         .ok_or_else(|| error(404, "任务不存在或已过期"))
 }
@@ -270,9 +340,7 @@ async fn download(State(s): State<Shared>, Path(id): Path<String>) -> Result<Res
     if t.state.lock().unwrap()["state"] != "done" {
         return Err(error(409, "任务尚未完成"));
     }
-    let f = tokio::fs::File::open(t.dir.path().join("result.zip"))
-        .await
-        .context("文件不存在")?;
+    let f = tokio::fs::File::open(&t.zip).await.context("文件不存在")?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),
@@ -304,6 +372,7 @@ async fn cancel_job(State(s): State<Shared>, Path(id): Path<String>) -> Api {
     t.cancel.store(true, Ordering::Relaxed);
     let finished = t.finished.lock().unwrap().is_some();
     if finished {
+        t.discard();
         s.tasks.lock().unwrap().remove(&id);
     }
     Ok(Json(json!({"ok":true})))
@@ -331,17 +400,32 @@ pub async fn serve(w: Web) -> Result<()> {
         (1..=20480).contains(&w.max_upload),
         "上传上限必须在 1 至 20480 MB"
     );
+    let scratch = if w.data.is_none() {
+        Some(tempfile::tempdir()?)
+    } else {
+        None
+    };
     let base = w
         .data
-        .unwrap_or_else(|| std::env::temp_dir().join("stampsort"));
-    std::fs::create_dir_all(&base)?;
+        .unwrap_or_else(|| scratch.as_ref().unwrap().path().to_owned());
+    let results = base.join("stampsort-rs-results");
+    std::fs::create_dir_all(&results)?;
+    let _lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(results.join("server.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&_lock).context("数据目录正在使用")?;
+    let tasks = restore(&results, w.keep)?;
     let s = Arc::new(App {
         password: w.password,
         reader: reader(w.no_ocr, None)?,
         base,
+        results,
+        keep: w.keep,
         limit: w.max_upload << 20,
         auth: Mutex::new(HashMap::new()),
-        tasks: Mutex::new(HashMap::new()),
+        tasks: Mutex::new(tasks),
         queue: Arc::new(Semaphore::new(1)),
     });
     let state = s.clone();
@@ -349,10 +433,12 @@ pub async fn serve(w: Web) -> Result<()> {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             state.tasks.lock().unwrap().retain(|_, t| {
-                t.finished
-                    .lock()
-                    .unwrap()
-                    .is_none_or(|at| at.elapsed() < w.keep)
+                if t.expired(w.keep) {
+                    t.discard();
+                    false
+                } else {
+                    true
+                }
             });
             state
                 .auth
@@ -383,4 +469,25 @@ pub async fn serve(w: Web) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[test]
+fn restore_complete_results_until_expiry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let id = Uuid::new_v4().simple().to_string();
+    let zip = dir.join(format!("{id}.zip"));
+    std::fs::write(&zip, b"test").unwrap();
+    std::fs::write(
+        zip.with_extension("json"),
+        json!({"id":id,"state":"done"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("unrelated.json"), "{}").unwrap();
+    let tasks = restore(dir, Duration::from_secs(60)).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[&id].zip, zip);
+    assert!(restore(dir, Duration::ZERO).unwrap().is_empty());
+    assert!(!zip.exists());
+    assert!(dir.join("unrelated.json").exists());
 }

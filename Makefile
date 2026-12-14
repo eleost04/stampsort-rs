@@ -4,7 +4,7 @@ runtime:
 build: runtime
 	cargo build --locked --release
 	mkdir -p dist/linux
-	cp $${CARGO_TARGET_DIR:-target}/release/stampsort lib/libonnxruntime.so lib/ORT-*.txt README.md LICENSE dist/linux/
+	cp $${CARGO_TARGET_DIR:-target}/release/stampsort lib/libonnxruntime.so lib/ORT-*.txt README.md CHANGELOG.md LICENSE dist/linux/
 	tar czf dist/stampsort-rs-linux-$$(uname -m).tar.gz -C dist/linux .
 test: runtime
 	cargo test --locked
