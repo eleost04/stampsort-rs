@@ -271,7 +271,21 @@
       <div class="set-row"><span>当前版本</span><div class="inline"><b id="verText"></b><button class="btn small" id="updCheck">检查更新</button><span class="muted" id="updCheckText"></span><button class="btn small primary hidden" id="updGo2">立即更新</button></div></div>
       <div class="set-row"><span></span><label class="switch"><input type="checkbox" data-inv="noAutoUpdate"><span class="track"></span>启动时自动检查更新</label></div>
       <div class="set-row"><span>更新来源</span>
-        <select class="select" data-str="updateSource"><option value="auto">自动（网盘优先，GitHub 备用）</option><option value="openlist">网盘</option><option value="github">GitHub</option></select></div>
+        <select class="select" id="updateSource" aria-label="更新来源">
+          <option value="auto">自动切换（GitHub 优先）</option>
+          <option value="github">GitHub 直连</option>
+          <option value="https://ghfast.top">加速 · ghfast.top</option>
+          <option value="https://gh-proxy.com">加速 · gh-proxy.com</option>
+          <option value="https://ghproxy.net">加速 · ghproxy.net</option>
+          <option value="custom">自定义加速</option>
+        </select></div>
+      <div id="customProxy" class="hidden">
+        <div class="set-row"><label for="proxyList">加速地址</label><textarea class="select" id="proxyList" rows="3" placeholder="https://example.com/" spellcheck="false"></textarea></div>
+        <p class="hint">每行一个 HTTPS 前缀，最多 5 个，按顺序尝试。程序会在前缀后拼接完整的 GitHub 下载链接。</p>
+        <div class="inline"><button class="btn small" id="applyProxy">保存地址</button><span class="hint" id="proxyResult" role="status"></span></div>
+      </div>
+      <p class="hint">自动模式直连失败时按列表顺序尝试第三方加速站。加速站可看到 IP 和下载地址。所有来源均验证更新签名和安装包。</p>
+      <p class="hint" id="usedSource" role="status"></p>
     </section>
     <section>
       <h3>诊断</h3>

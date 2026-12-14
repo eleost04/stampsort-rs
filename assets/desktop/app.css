@@ -480,3 +480,5 @@ dialog::backdrop {background:#0d192c80;backdrop-filter:blur(4px)}
 #debugStatus { position:fixed; bottom:14px; left:14px; z-index:20; max-width:calc(100vw - 28px); background:var(--surface); border-color:var(--accent); color:var(--accent); }
 #diagDlg .actions { flex-wrap:wrap }
 #diagText { user-select:text; overflow-wrap:anywhere; }
+#proxyList { height:auto; min-width:0; width:100%; padding:8px; resize:vertical; line-height:1.5; background-image:none }
+#updCheckText, #usedSource, #proxyResult { overflow-wrap:anywhere; min-width:0 }

@@ -50,6 +50,20 @@ with sync_playwright() as pw:
         for i in [1,2,3,4,0]:
             page.locator('#settingsNav button').nth(i).click()
             assert page.locator('.set-body section:visible').count() == 1
+        page.get_by_role('button', name='更新', exact=True).click()
+        assert page.locator('#updateSource option').count() == 6
+        page.select_option('#updateSource', 'custom')
+        page.fill('#proxyList', 'http://example.org')
+        page.click('#applyProxy')
+        page.wait_for_function("document.querySelector('#proxyResult').textContent.includes('HTTPS')")
+        page.fill('#proxyList', 'https://example.org/\nhttps://example.net')
+        page.click('#applyProxy')
+        page.wait_for_function("document.querySelector('#proxyResult').textContent === '已保存'")
+        settings = req.get(page.url+'api/state').json()['settings']
+        assert settings['updateSource'] == 'custom' and len(settings['updateProxies'].splitlines()) == 2
+        with page.expect_response('**/api/settings'):
+            page.select_option('#updateSource', 'auto')
+        assert not page.locator('#customProxy').is_visible()
         page.keyboard.press('Escape')
         req.post(page.url+'api/add/paths',data={'paths':[str(img),str(Path("assets/web/icon-192.png").resolve())]})
         page.wait_for_selector('.card.bad')

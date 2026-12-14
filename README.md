@@ -75,7 +75,15 @@ rustup target add x86_64-pc-windows-gnu
 make windows
 ```
 
-产物位于 dist/。Windows 更新功能沿用上游验签公钥，需为新项目发布对应的签名清单和安装包才能使用。本地构建不会发布版本。
+产物位于 dist/。本地构建不会发布版本。
+
+## 检查更新
+
+v0.1.9 及更早版本请从 [GitHub Releases](https://github.com/eleost04/stampsort-rs/releases/latest) 手动升级一次。v0.1.10 起使用独立的 Ed25519 公钥验证 latest.json，安装前核对安装包大小和 SHA-256。Windows「立即更新」运行安装版程序。使用绿色版且希望保留绿色版时，请手动下载 ZIP，退出软件后解压替换。
+
+「设置 → 更新」默认先试 GitHub，失败后按顺序尝试 ghfast.top、gh-proxy.com、ghproxy.net。第三方服务能看到 IP 和公开下载地址，选择「GitHub 直连」可禁用。自定义模式仅使用填写的地址，每行一个 HTTPS 前缀，最多 5 个。例如填入 `https://example.com/` 后将请求 `https://example.com/https://github.com/eleost04/stampsort-rs/releases/latest/download/latest.json`。请使用支持这种格式的服务。
+
+发布机安装 Python 3.11+ 和 cryptography，打包并推送版本标签后执行 `scripts/publish.sh` 自动签名、发布和验证。分步验证时可运行 `python3 scripts/manifest.py`，再运行 `cargo test --release packaged_manifest -- --ignored`。将 dist/latest.json 与同版本安装包、绿色包和校验文件一起上传到同一个 GitHub Release。发布后运行 `cargo test --release published_update -- --ignored` 验证匿名下载、验签和安装包校验。签名私钥只保存在发布机，需另行安全备份，禁止提交。
 
 ## 界面测试
 

@@ -40,6 +40,7 @@ pub struct Options {
     pub deduplicate: bool,
     pub no_auto_update: bool,
     pub update_source: String,
+    pub update_proxies: String,
     #[serde(skip)]
     pub crop_top: i32,
     #[serde(skip)]
@@ -81,6 +82,7 @@ impl Default for Options {
             deduplicate: true,
             no_auto_update: false,
             update_source: "auto".into(),
+            update_proxies: String::new(),
             crop_top: -1,
             crop_ratio: 0.5,
             no_jpg: false,

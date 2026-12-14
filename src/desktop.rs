@@ -77,6 +77,9 @@ impl App {
         }
         let mut next: Options = serde_json::from_value(v)?;
         next.desktop = true;
+        if change.get("updateProxies").is_some() {
+            update::custom_sources(&next.update_proxies)?;
+        }
         next.validate()?;
         job::atomic(
             &self.config.join("settings.json"),
@@ -250,8 +253,8 @@ impl App {
         Ok(json!({"ok":true}))
     }
     fn check(&self) -> Value {
-        let result = update::check(&self.settings().update_source)
-            .unwrap_or_else(|e| json!({"error":e.to_string()}));
+        let result =
+            update::check(&self.settings()).unwrap_or_else(|e| json!({"error":e.to_string()}));
         *self.update.lock().unwrap() = result.clone();
         self.changed();
         result
@@ -394,7 +397,7 @@ impl App {
                     u.clone()
                 };
                 self.changed();
-                let result = update::install(&self.config, &status);
+                let result = update::install(&self.config, &status, &self.settings());
                 self.update.lock().unwrap()["downloading"] = json!(false);
                 self.changed();
                 result?;
@@ -649,6 +652,9 @@ pub fn serve(g: Gui, rt: &Runtime) -> Result<()> {
         .and_then(|v| serde_json::from_slice(&v).ok())
         .filter(|o: &Options| o.validate().is_ok())
         .unwrap_or_default();
+    if options.update_source == "openlist" {
+        options.update_source = "auto".into();
+    }
     options.desktop = true;
     let app = Arc::new(App {
         host: addr.to_string(),
@@ -692,8 +698,8 @@ pub fn serve(g: Gui, rt: &Runtime) -> Result<()> {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_none_or(|d| d.as_secs() >= 86400)
+                && s.check().get("error").is_none()
             {
-                s.check();
                 let _ = fs::write(path, b"");
             }
         });

@@ -1056,39 +1056,67 @@ sections.forEach((section, index) => {
   $("settingsNav").append(button);
 });
 function openSettings() {
+  $("updateSource").value = state.settings.updateSource || "auto";
+  $("proxyList").value = state.settings.updateProxies || "";
+  $("proxyResult").textContent = "";
+  show($("customProxy"), $("updateSource").value === "custom");
   renderSettings(state.settings);
   selectSettings(0);
   $("setDlg").showModal();
 }
 $("setBtn").onclick = openSettings;
 $("openLogs").onclick = () => api("/api/open-logs", { method: "POST" }).catch((e) => toast(e.message, "err"));
-$("updCheck").onclick = async () => {
-  $("updCheckText").textContent = "正在检查…";
+async function saveSource() {
+  const updateSource = $("updateSource").value;
+  const patch = { updateSource };
+  if (updateSource === "custom") patch.updateProxies = $("proxyList").value.trim();
   try {
+    state.settings = await api("/api/settings", { method: "PUT", json: patch });
+    $("proxyResult").textContent = "已保存";
+    return true;
+  } catch (e) {
+    $(updateSource === "custom" ? "proxyResult" : "updCheckText").textContent = e.message;
+    return false;
+  }
+}
+$("updateSource").onchange = () => {
+  const custom = $("updateSource").value === "custom";
+  show($("customProxy"), custom);
+  $("updCheckText").textContent = $("proxyResult").textContent = $("usedSource").textContent = "";
+  if (!custom || $("proxyList").value.trim()) saveSource();
+};
+$("proxyList").oninput = () => $("proxyResult").textContent = "未保存";
+$("applyProxy").onclick = saveSource;
+$("updCheck").onclick = async () => {
+  $("updCheck").disabled = true;
+  $("usedSource").textContent = $("updCheckText").textContent = "";
+  try {
+    if (!await saveSource()) return;
+    $("updCheckText").textContent = "正在检查…";
     const u = await api("/api/update/check", { method: "POST" });
-    $("updCheckText").textContent = u.error ? `检查失败：${u.error}` : u.available ? `发现新版本 ${u.latest}` : `已是最新版本`;
+    $("updCheckText").textContent = u.error ? `检查失败：${u.error}` : u.available ? `发现新版本 ${u.latest}` : "已是最新版本";
+    if (u.source) $("usedSource").textContent = "本次检查使用 " + (u.source === "github" ? "GitHub 直连" : u.source);
     await refresh();
   } catch (e) { $("updCheckText").textContent = e.message; }
+  finally { $("updCheck").disabled = false; }
 };
 
 function renderUpdate(u) {
   // 设置页里的更新状态：有新版时直接给「立即更新」，下载中显示进度
   show($("updGo2"), !!u.available && !u.downloading && !u.installing);
-  if (u.downloading) $("updCheckText").textContent = `正在下载 ${u.latest}… ${u.size ? Math.round((u.done / u.size) * 100) : 0}%`;
+  if (u.downloading) $("updCheckText").textContent = `正在下载并校验 ${u.latest}…`;
   else if (u.installing) $("updCheckText").textContent = "正在安装，程序会自动重新打开…";
   else if (u.available && !$("updCheckText").textContent) $("updCheckText").textContent = `发现新版本 ${u.latest}`;
   const show_ = (u.available && !u.dismissed) || u.downloading || u.installing;
   show($("updBanner"), !!show_);
   if (!show_) return;
-  show($("updBarWrap"), !!u.downloading);
+  show($("updBarWrap"), false);
   show($("updGo"), !u.downloading && !u.installing);
   show($("updNotes"), !!u.notes && !u.downloading && !u.installing);
   show($("updClose"), !u.downloading && !u.installing);
   if (u.installing) $("updText").textContent = "正在安装新版本，程序会自动关闭并重新打开…";
   else if (u.downloading) {
-    const pct = u.size ? Math.round((u.done / u.size) * 100) : 0;
-    $("updText").textContent = `正在下载新版本 ${u.latest}… ${pct}%`;
-    $("updBar").style.width = pct + "%";
+    $("updText").textContent = `正在下载并校验新版本 ${u.latest}…`;
   } else $("updText").textContent = `发现新版本 ${u.latest}（当前 ${u.current}）` + (u.error ? `　${u.error}` : "");
 }
 $("updGo").onclick = async () => {
