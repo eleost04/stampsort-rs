@@ -1,4 +1,4 @@
-//! Proportional 4:3 watermark template. The only metadata used by the decoder is orientation.
+//! Fixed template with a geometry-based fallback. The only metadata used by the decoder is orientation.
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, NaiveDateTime};
 use image::RgbImage;
@@ -212,6 +212,8 @@ pub struct Reading {
     pub time: Option<NaiveDateTime>,
     pub size: (u32, u32),
     pub votes: Vec<String>,
+    pub region: Option<crate::locate::Region>,
+    pub conflict: bool,
 }
 pub fn supports_strip(w: u32, h: u32) -> bool {
     // A resizer may round either dimension. Allow at most one row of deviation.
@@ -365,12 +367,59 @@ impl Reader {
         Ok(self.scan(image)?.time)
     }
     pub fn scan(&self, image: &RgbImage) -> Result<Reading> {
-        let mut reading = Reading {
-            size: image.dimensions(),
+        let size = image.dimensions();
+        let mut best = Reading {
+            size,
             ..Default::default()
         };
-        let Some(ref row) = strip(image) else {
-            return Ok(reading);
+        if let Some(row) = strip(image) {
+            let scaled = !matches!(size, (530, 100) | (2400, 1800));
+            best = self.read_row(&row, size, scaled)?;
+            if best.time.is_some() || size == (530, 100) {
+                return Ok(best);
+            }
+        }
+        // A weak or incomplete crop may be retried, but conflicting full reads veto it.
+        let mut labels = std::collections::BTreeSet::new();
+        let remember = |r: &Reading, labels: &mut std::collections::BTreeSet<String>| {
+            labels.extend(r.votes.iter().filter(|v| v.len() == 12).cloned());
+        };
+        remember(&best, &mut labels);
+        let mut accepted = None;
+        for region in crate::locate::candidates(image) {
+            for area in region.views() {
+                let Some(row) = area.extract(image) else {
+                    continue;
+                };
+                let mut candidate = self.read_row(&row, size, true)?;
+                candidate.region = Some(area);
+                remember(&candidate, &mut labels);
+                let full = |r: &Reading| r.votes.iter().filter(|v| v.len() == 12).count();
+                if candidate.time.is_some() {
+                    if accepted.is_none() {
+                        accepted = Some(candidate)
+                    }
+                    break;
+                }
+                if full(&candidate) > full(&best) || (best.region.is_none() && full(&best) == 0) {
+                    best = candidate;
+                }
+                if labels.len() != 1 {
+                    break;
+                }
+            }
+        }
+        let mut result = accepted.unwrap_or(best);
+        if labels.len() > 1 {
+            result.time = None;
+            result.conflict = true;
+        }
+        Ok(result)
+    }
+    fn read_row(&self, row: &RgbImage, size: (u32, u32), scaled: bool) -> Result<Reading> {
+        let mut reading = Reading {
+            size,
+            ..Default::default()
         };
         if !strokes(row) {
             return Ok(reading);
@@ -378,7 +427,6 @@ impl Reader {
         let (a, b) = rayon::join(|| self.view(row, 0, 0), || self.view(row, 1, 5));
         let mut votes = a?;
         votes.extend(b?);
-        let scaled = !matches!(image.dimensions(), (530, 100) | (2400, 1800));
         let mut retried = false;
         reading.time = decision(&votes, |n, m| {
             retried = true;
@@ -487,6 +535,41 @@ mod tests {
             (1920, 1080),
         ] {
             assert!(!supports_strip(w, h));
+        }
+    }
+    #[test]
+    fn moved_watermarks() {
+        let model = Reader::new().unwrap();
+        let row = image::load_from_memory(include_bytes!("../tests/strip.png"))
+            .unwrap()
+            .into_rgb8();
+        let expected = model.read(&row).unwrap();
+        let mut both = RgbImage::new(900, 900);
+        let mut second = row.clone();
+        let digit = image::imageops::crop_imm(&row, 38, 0, 28, 100).to_image();
+        image::imageops::replace(&mut second, &digit, 134, 0);
+        image::imageops::replace(&mut both, &row, 0, 0);
+        image::imageops::replace(&mut both, &second, 350, 780);
+        let ambiguous = model.scan(&both).unwrap();
+        assert!(ambiguous.time.is_none() && ambiguous.conflict);
+        for (w, h, x, y) in [
+            (720, 1280, 0, 0),
+            (1280, 720, 750, 0),
+            (1100, 820, 320, 350),
+            (720, 1280, 190, 1180),
+            (1200, 900, 0, 800),
+        ] {
+            let mut photo = RgbImage::new(w, h);
+            image::imageops::replace(&mut photo, &row, x, y);
+            let result = model.scan(&photo).unwrap();
+            assert_eq!(
+                result.time, expected,
+                "{w}x{h} {x},{y} {:?} {:?}",
+                result.region, result.votes
+            );
+            let region = result.region.unwrap();
+            assert!((region.x - x as i32).abs() < 20 && (region.y - y as i32).abs() < 12);
+            assert_eq!(region.extract(&photo).unwrap().dimensions(), (530, 100));
         }
     }
     #[test]

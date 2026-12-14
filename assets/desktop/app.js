@@ -685,7 +685,8 @@ function showViewerItem() {
   $("vNext").disabled = idx < 0 || idx === order.length - 1;
   const canCrop = it.canCrop;
   $("vStrip").disabled = !canCrop;
-  if (isCheck(it) && canCrop) vKind = "strip";
+  if (it.conflict) vKind = "orig";
+  else if (isCheck(it) && canCrop) vKind = "strip";
   else if (vKind === "strip") vKind = "orig";
   document.querySelector(`input[name=vkind][value="${vKind}"]`).checked = true;
   renderVotes(it);
@@ -693,9 +694,10 @@ function showViewerItem() {
   const src = $("vSrc");
   if (it.status === "ready") {
     src.innerHTML = `<span class="src ${it.source}">${SRC[it.source] || ""}</span><span class="raw"></span>`;
-    src.querySelector(".raw").textContent = it.raw ? `识别到「${it.raw}」` : it.source === "none"
+    src.querySelector(".raw").textContent = it.raw ? `${it.region ? "自动定位" : "识别到"}「${it.raw}」` : it.source === "none"
       ? !state.ocr ? "识别未启用，请检查运行库"
-        : !canCrop ? `${it.w} × ${it.h} 不符合水印模板`
+        : it.conflict ? "时间读数冲突，请核对原图"
+        : !canCrop ? "没有定位到完整的水印时间行"
         : !it.votes?.length ? "未检测到清晰的白色水印笔画"
         : "读数未通过核验，请对照水印填写" : "";
   } else src.innerHTML = `<span class="src error">${it.status === "pending" ? "识别中" : "打不开"}</span>`;

@@ -2,6 +2,7 @@
 mod cache;
 mod desktop;
 mod job;
+mod locate;
 mod native;
 mod ocr;
 mod photo;

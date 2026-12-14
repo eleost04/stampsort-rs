@@ -318,7 +318,7 @@ fn prepare(o: &Options, p: &mut Photo, reader: Option<&Reader>) -> Result<Prepar
             Some(im) => im,
             None => photo::decode(&data)?,
         };
-        let (im, top, ratio) = print::layout(&img, o);
+        let (im, top, ratio) = print::layout(&img, o, p.region);
         drop(img);
         out.top = top;
         out.ratio = ratio;

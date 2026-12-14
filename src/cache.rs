@@ -22,6 +22,7 @@ impl Cache {
         h.update(include_bytes!("../models/candidate.onnx"));
         h.update(include_bytes!("../models/review.onnx"));
         h.update(include_bytes!("ocr.rs"));
+        h.update(include_bytes!("locate.rs"));
         h.update(include_bytes!("photo.rs"));
         Ok(Self {
             db: Mutex::new(db),

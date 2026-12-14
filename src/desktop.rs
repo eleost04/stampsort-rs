@@ -508,9 +508,13 @@ async fn preview(
                     .min(im.height()),
             )
         } else if q.get("kind").is_some_and(|v| v == "strip") {
-            crate::ocr::strip(&im).context("没有可定位的时间行")?
+            match p.region {
+                Some(region) => region.extract(&im),
+                None => crate::ocr::strip(&im),
+            }
+            .context("没有可定位的时间行")?
         } else if q.get("kind").is_some_and(|v| v == "print") {
-            print::layout(&im, &s.settings()).0
+            print::layout(&im, &s.settings(), p.region).0
         } else {
             im
         };

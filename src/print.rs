@@ -35,7 +35,21 @@ fn watermark(img: &RgbImage) -> Option<(u32, u32)> {
     Some((top, left))
 }
 
-pub fn layout(im: &RgbImage, o: &Options) -> (RgbImage, u32, f64) {
+// Shift a proposed crop as little as possible to keep a detected timestamp inside.
+fn include(start: u32, keep: u32, total: u32, at: i32, span: u32) -> u32 {
+    let left = at.max(0) as u32;
+    let right = at.saturating_add(span as i32).max(0) as u32;
+    start.clamp(
+        right.min(total).saturating_sub(keep).min(left),
+        left.min(total - keep),
+    )
+}
+
+pub fn layout(
+    im: &RgbImage,
+    o: &Options,
+    region: Option<crate::locate::Region>,
+) -> (RgbImage, u32, f64) {
     let (w, h) = im.dimensions();
     let (ow, oh) = if w >= h {
         (6 * o.dpi, 4 * o.dpi)
@@ -47,6 +61,7 @@ pub fn layout(im: &RgbImage, o: &Options) -> (RgbImage, u32, f64) {
     if need >= h as f64 {
         let keep = ((h as f64 * ow as f64 / oh as f64).round_ties_even() as u32).clamp(1, w);
         let x = ((w - keep) / 2).min(wm.map_or(w, |(_, l)| l.saturating_sub(8)));
+        let x = region.map_or(x, |r| include((w - keep) / 2, keep, w, r.x, r.w));
         return (
             imageops::resize(&*imageops::crop_imm(im, x, 0, keep, h), ow, oh, Lanczos3),
             0,
@@ -64,9 +79,11 @@ pub fn layout(im: &RgbImage, o: &Options) -> (RgbImage, u32, f64) {
     let top = (top.round_ties_even() as u32)
         .min(excess as u32)
         .min(wm.map_or(h, |(t, _)| t.saturating_sub(1)));
+    let top = region.map_or(top, |r| top.min(r.y.max(0) as u32));
     let height = h - top;
     if o.layout == "crop" {
         let rows = height.min((need.round_ties_even() as u32).max(1));
+        let top = region.map_or(top, |r| include(top, rows, h, r.y, r.h));
         return (
             imageops::resize(&*imageops::crop_imm(im, 0, top, w, rows), ow, oh, Lanczos3),
             top,
@@ -84,7 +101,15 @@ pub fn layout(im: &RgbImage, o: &Options) -> (RgbImage, u32, f64) {
     let sx = ow as f64 / w as f64;
     let weights: Vec<_> = (0..height)
         .map(|r| {
-            let t = (protect.saturating_sub(r) as f64 / 140.).min(1.);
+            let distance = if let Some(area) = region {
+                let start = area.y.max(0) as u32;
+                start
+                    .saturating_sub(r + top)
+                    .max((r + top).saturating_sub(start + area.h))
+            } else {
+                protect.saturating_sub(r)
+            };
+            let t = (distance as f64 / 140.).min(1.);
             t * t * (3. - 2. * t)
         })
         .collect();
@@ -230,16 +255,22 @@ pub fn pdf(out: &mut std::fs::File, paths: &[PathBuf], portrait: bool) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn keep_located_time() {
+        assert_eq!(include(0, 600, 800, 600, 180), 180);
+        assert_eq!(include(180, 600, 800, -8, 140), 0);
+        assert_eq!(include(80, 600, 800, 200, 130), 80);
+    }
+    #[test]
     fn portrait_and_landscape() {
         let mut o = Options {
             dpi: 60,
             ..Default::default()
         };
-        let (im, cut, squash) = layout(&RgbImage::new(480, 360), &o);
+        let (im, cut, squash) = layout(&RgbImage::new(480, 360), &o, None);
         assert_eq!((im.dimensions(), cut), ((360, 240), 20));
         assert!(squash > 0.0 && squash < 0.2);
         o.layout = "crop".into();
-        let (im, _, _) = layout(&RgbImage::new(320, 530), &o);
+        let (im, _, _) = layout(&RgbImage::new(320, 530), &o, None);
         assert_eq!(im.dimensions(), (240, 360));
     }
     #[test]

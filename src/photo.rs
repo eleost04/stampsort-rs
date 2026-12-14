@@ -24,6 +24,8 @@ pub struct Photo {
     pub votes: Vec<String>,
     pub cached: bool,
     pub can_crop: bool,
+    pub region: Option<crate::locate::Region>,
+    pub conflict: bool,
     pub w: u32,
     pub h: u32,
     pub err: String,
@@ -77,7 +79,9 @@ impl Photo {
             result
         };
         (self.w, self.h) = result.size;
-        self.can_crop = crate::ocr::supports_strip(self.w, self.h);
+        self.region = result.region;
+        self.conflict = result.conflict;
+        self.can_crop = self.region.is_some() || crate::ocr::supports_strip(self.w, self.h);
         self.auto = result.time;
         self.votes = result.votes;
         self.raw = self
