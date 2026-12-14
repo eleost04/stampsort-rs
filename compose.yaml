@@ -1,0 +1,18 @@
+services:
+  stampsort-rs:
+    build: .
+    ports:
+      - "${STAMPSORT_BIND:-127.0.0.1}:${STAMPSORT_PORT:-8930}:8930"
+    environment:
+      STAMPSORT_PASSWORD: ${STAMPSORT_PASSWORD:?set STAMPSORT_PASSWORD in .env}
+      STAMPSORT_MAX_UPLOAD_MB: ${STAMPSORT_MAX_UPLOAD_MB:-1024}
+    volumes:
+      - jobs:/data
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:mode=1777
+    mem_limit: ${STAMPSORT_MEM_LIMIT:-768m}
+    restart: unless-stopped
+volumes:
+  jobs:

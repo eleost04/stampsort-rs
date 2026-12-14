@@ -1,0 +1,11 @@
+*
+!assets/
+!models/
+!src/
+!scripts/
+!tests/
+!winres/
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!LICENSE
