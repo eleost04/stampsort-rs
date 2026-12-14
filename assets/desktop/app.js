@@ -78,6 +78,16 @@ function render() {
     if (isCheck(it)) counts.check++;
   }
   show($("ocrWarn"), !state.ocr);
+  if (!items.length) {
+    $("search").value = "";
+    filter = "all";
+    document.querySelector("input[name=filter][value=all]").checked = true;
+  }
+  show($("engine"), state.ocr);
+  $("engine").textContent = "本地识别 · " + state.workers + " 张并行";
+  show($("libraryHead"), items.length > 0);
+  show($("reviewNow"), counts.check > 0);
+  $("reviewNow").textContent = "核验 " + counts.check + " 张";
   show($("empty"), items.length === 0);
   show($("toolbar"), items.length > 0);
 
@@ -88,8 +98,8 @@ function render() {
   if (counts.pending) st.push(`<span class="run"><span class="spinner sm"></span>识别中 <b>${counts.pending}</b>${state.rate ? ` · 每秒 ${state.rate.toFixed(1)} 张` : ""}</span>`);
   if (counts.bad) st.push(`<span class="bad">待核验 <b>${counts.bad}</b></span>`);
   $("stats").innerHTML = st.join("");
-  $("checkCount").textContent = counts.check;
-  show($("checkCount"), counts.check > 0);
+  $("checkCount").textContent = counts.bad;
+  show($("checkCount"), counts.bad > 0);
 
   renderGroups(items);
   renderSettings(s);
@@ -106,7 +116,9 @@ function groupsOf(items) {
     if (!g) { g = { key, title, cls, items: [] }; by.set(key, g); groups.push(g); }
     g.items.push(it);
   };
-  const vis = items.filter((it) => filter === "all" || isCheck(it) || it.status === "error");
+  const q = $("search").value.trim().toLowerCase();
+  const vis = items.filter(it => (filter === "all" || isBad(it)) &&
+    (!q || it.name.toLowerCase().includes(q) || it.time.includes(q)));
   // 固定顺序：待核对 → 识别中 → 按日期 → 无法打开
   for (const it of vis) if (it.status === "ready" && it.source === "none") add("check", "没识别出时间", "check", it);
   for (const it of vis) if (it.status === "pending") add("pending", "识别中", "pending", it);
@@ -142,7 +154,8 @@ function renderGroups(items) {
   }
   host.replaceChildren(frag);
   for (const id of [...cards.keys()]) if (!seen.has(id)) cards.delete(id);
-  show($("filterEmpty"), filter === "check" && items.length > 0 && groups.length === 0);
+  $("emptyMessage").textContent = $("search").value.trim() ? "没有匹配的照片" : "没有需要核验的照片";
+  show($("filterEmpty"), items.length > 0 && groups.length === 0);
 }
 
 // card 复用已有元素，只更新变化的部分（缩略图不会闪）
@@ -209,8 +222,8 @@ function renderSettings(s) {
   const print = s.mode !== "sort";
   document.querySelectorAll("[data-for-print]").forEach((el) => show(el, print));
   $("layoutHint").textContent = s.layout === "crop"
-    ? "完全不变形，只从顶部裁到 3:2，不会裁到水印。"
-    : "顶部少裁一点，水印不变形，主体轻微竖向压缩（约 7%）。";
+    ? "按 3∶2 裁切，导出前可预览水印位置。"
+    : "减少顶部裁切，轻微压缩主体，保留水印比例。";
   $("presetSel").value = presetOf(s);
   document.querySelectorAll("[data-tpl]").forEach((el) => {
     if (el !== document.activeElement) { el.value = (s[el.dataset.tpl] || "").replace(/\//g, state.platform === "windows" ? "\\" : "/"); el.classList.remove("bad"); }
@@ -273,14 +286,16 @@ function examplePaths(s) {
 function renderSummary(c, s) {
   const btn = $("exportBtn");
   const exporting = state.export && state.export.running;
-  const n = c.ready;
+  const n = c.ready - (s.mode === "print" ? c.check : 0);
   btn.disabled = n === 0 || c.pending > 0 || exporting;
-  btn.textContent = exporting ? "正在导出…" : c.pending > 0 ? `识别中，请稍候（${c.pending}）` : n ? `导出 ${n} 张` : "导出";
+  btn.textContent = exporting ? "正在导出…" : c.pending > 0 ? `识别中，请稍候（${c.pending}）` : n ? "开始导出" : "导出照片";
   const what = { all: "分类 + 6 寸打印", sort: "按 年/月/日 分类", print: "6 寸打印文件" }[s.mode] || "";
   const lines = [];
+  if (!c.total) lines.push("添加照片后即可导出，原图保留在原位置。");
+  if (n && (filter !== "all" || $("search").value.trim())) lines.push("筛选仅影响浏览，导出包含全部符合条件的照片。");
   if (n) lines.push(`<b>${what}</b>${s.mode !== "sort" && s.pdf ? " + PDF" : ""}`);
   const bad = (state.items || []).filter((it) => it.status === "ready" && it.source === "none").length;
-  if (n && bad && s.mode !== "print") lines.push(`<span class="warn">${bad} 张没识别出时间，不会自动分类或打印</span>`);
+  if (bad) lines.push(`<span class="warn">${bad} 张待核验，${s.copyReview && s.mode !== "print" ? "仅复制到待核验目录" : "跳过分类和打印"}</span>`);
   if (c.err) lines.push(`${c.err} 张打不开，会跳过`);
   $("summary").innerHTML = lines.join("<br>");
 }
@@ -524,11 +539,25 @@ $("groups").addEventListener("click", (e) => {
 });
 $("groups").addEventListener("keydown", (e) => {
   const el = e.target.closest(".card");
-  if (!el) return;
+  if (!el || e.target.closest("button")) return;
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openViewer(Number(el.dataset.id)); }
   if (e.key === "Delete") api("/api/remove", { json: { ids: [Number(el.dataset.id)] } });
 });
 
+$("search").oninput = () => { render(); $("scroll").scrollTop = 0; };
+$("viewToggle").onclick = () => {
+  const list = $("groups").classList.toggle("list-view");
+  $("viewToggle").setAttribute("aria-pressed", String(list));
+  $("viewToggle").title = list ? "切换网格视图" : "切换列表视图";
+};
+$("reviewNow").onclick = () => {
+  $("search").value = "";
+  document.querySelector("input[name=filter][value=check]").checked = true;
+  filter = "check";
+  render();
+  const first = state.items.find(isCheck);
+  if (first) openViewer(first.id);
+};
 document.querySelectorAll("input[name=filter]").forEach((r) => r.addEventListener("change", () => { filter = r.value; render(); }));
 
 $("clearBtn").onclick = async () => {
@@ -560,7 +589,7 @@ $("bleed").onchange = () => saveSettings({ bleed: $("bleed").checked ? 2.5 : 0 }
 const applyPreset = (k) => PRESETS[k] && saveSettings({ sortTemplate: PRESETS[k][0], printTemplate: PRESETS[k][1] });
 $("presetSel").onchange = () => {
   const k = $("presetSel").value;
-  if (k === "custom") { renderSettings(state.settings); $("setDlg").showModal(); $("setDlg").querySelector("[data-tpl]").focus(); return; }
+  if (k === "custom") { openSettings(); $("setDlg").querySelector("[data-tpl]").focus(); return; }
   applyPreset(k);
 };
 document.querySelectorAll("[data-preset]").forEach((b) => (b.onclick = () => applyPreset(b.dataset.preset)));
@@ -674,6 +703,47 @@ function showViewerItem() {
   if (it.status === "ready" && !viewer.contains(document.activeElement)) $("vDate").focus();
 }
 
+// 缩放只改变预览，不影响打印裁切。
+let zoom = 1, panX = 0, panY = 0, drag = null;
+const stage = $("vImgWrap"), picture = $("vImg");
+function setZoom(value, x = 0, y = 0) {
+  const scale = Math.min(8, Math.max(1, value));
+  const limit = (v, size) => Math.sign(v) * Math.min(Math.abs(v), size * (scale - 1) / 2);
+  panX = limit(x + (panX - x) * scale / zoom, picture.offsetWidth);
+  panY = limit(y + (panY - y) * scale / zoom, picture.offsetHeight);
+  zoom = scale;
+  picture.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+  stage.classList.toggle("zoomed", zoom > 1);
+  $("zoomFit").textContent = zoom === 1 ? "适应" : Math.round(zoom * 100) + "%";
+  $("zoomOut").disabled = zoom === 1;
+  $("zoomIn").disabled = zoom === 8;
+}
+$("zoomFit").onclick = () => setZoom(1);
+$("zoomOut").onclick = () => setZoom(zoom / 1.5);
+$("zoomIn").onclick = () => setZoom(zoom * 1.5);
+function zoomAt(e, value) {
+  const rect = stage.getBoundingClientRect();
+  setZoom(value, e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height / 2);
+}
+stage.addEventListener("wheel", e => {
+  if (e.ctrlKey) return;
+  e.preventDefault();
+  zoomAt(e, zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2));
+}, {passive:false});
+stage.ondblclick = e => zoomAt(e, zoom === 1 ? 2 : 1);
+stage.onpointerdown = e => {
+  if (zoom === 1 || e.button !== 0) return;
+  stage.setPointerCapture(e.pointerId);
+  drag = {x:e.clientX - panX, y:e.clientY - panY, id:e.pointerId};
+};
+stage.onpointermove = e => {
+  if (drag?.id !== e.pointerId) return;
+  panX = e.clientX - drag.x;
+  panY = e.clientY - drag.y;
+  setZoom(zoom);
+};
+stage.onlostpointercapture = () => { drag = null; };
+
 function loadViewerImage(it) {
   const img = $("vImg"), wrap = $("vImgWrap");
   wrap.classList.toggle("strip", vKind === "strip");
@@ -687,11 +757,12 @@ function loadViewerImage(it) {
   }
   const url = `/api/preview/${it.id}?kind=${vKind}` + (vKind === "print" ? `&l=${state.settings.layout}` : "");
   if (img.dataset.url === url) return;
+  setZoom(1);
   img.dataset.url = url;
-  img.style.opacity = 0.3;
+  img.style.opacity = 0;
   show($("vSpin"));
   img.onload = () => { img.style.opacity = 1; show($("vSpin"), false); };
-  img.onerror = () => { show($("vSpin"), false); };
+  img.onerror = () => { show($("vSpin"), false); toast("预览加载失败，请检查原文件", "err"); };
   img.src = url;
 }
 
@@ -781,10 +852,9 @@ $("exportBtn").onclick = async () => {
   const s = state.settings;
   const bad = (state.items || []).filter((it) => it.status === "ready" && it.source === "none").length;
   if (bad && s.mode !== "print") {
-    const go = await confirmDlg("还有照片没有时间", `${bad} 张照片没识别出时间，导出后不会自动分类或打印文件夹。要先去填写吗？`, "先去核对", "直接导出");
+    const go = await confirmDlg("还有照片没有时间", `${bad} 张照片的水印时间尚未确认，导出时会跳过分类和打印。现在核验吗？`, "先去核对", "直接导出");
     if (go) {
-      document.querySelector("input[name=filter][value=check]").click();
-      return openViewer(order[0]);
+      return $("reviewNow").click();
     }
   }
   if (s.mode !== "print" || !s.printFlat) {
@@ -799,8 +869,7 @@ $("exportBtn").onclick = async () => {
     if (noMonth && months.length > 1) msg = `这批照片包含 ${months.map(label).join("、")}。现在的导出结构不分月份，不同月份同一天的照片会放进同一个文件夹。`;
     else if (noYear && years.length > 1) msg = `这批照片包含 ${years.join("、")} 年。现在的导出结构不分年份，不同年份的照片会放到一起。`;
     if (msg && await confirmDlg("照片跨了月份或年份", msg, "去改导出结构", "仍然导出")) {
-      renderSettings(state.settings);
-      return $("setDlg").showModal();
+      return openSettings();
     }
   }
   try {
@@ -868,7 +937,26 @@ function openDiag() {
   $("diagDlg").showModal();
 }
 $("diagBtn2").onclick = openDiag;
-$("setBtn").onclick = () => { renderSettings(state.settings); $("setDlg").showModal(); };
+const sections = [...document.querySelectorAll(".set-body > section")];
+function selectSettings(index) {
+  sections.forEach((section, i) => {
+    show(section, index === i);
+    $("settingsNav").children[i].setAttribute("aria-pressed", String(index === i));
+  });
+  document.querySelector(".set-body").scrollTop = 0;
+}
+sections.forEach((section, index) => {
+  const button = document.createElement("button");
+  button.textContent = section.querySelector("h3").textContent;
+  button.onclick = () => selectSettings(index);
+  $("settingsNav").append(button);
+});
+function openSettings() {
+  renderSettings(state.settings);
+  selectSettings(0);
+  $("setDlg").showModal();
+}
+$("setBtn").onclick = openSettings;
 $("openLogs").onclick = () => api("/api/open-logs", { method: "POST" }).catch((e) => toast(e.message, "err"));
 $("updCheck").onclick = async () => {
   $("updCheckText").textContent = "正在检查…";
@@ -881,14 +969,14 @@ $("updCheck").onclick = async () => {
 
 function renderUpdate(u) {
   // 设置页里的更新状态：有新版时直接给「立即更新」，下载中显示进度
-  show($("updGo2"), u.available && !u.downloading && !u.installing);
+  show($("updGo2"), !!u.available && !u.downloading && !u.installing);
   if (u.downloading) $("updCheckText").textContent = `正在下载 ${u.latest}… ${u.size ? Math.round((u.done / u.size) * 100) : 0}%`;
   else if (u.installing) $("updCheckText").textContent = "正在安装，程序会自动重新打开…";
   else if (u.available && !$("updCheckText").textContent) $("updCheckText").textContent = `发现新版本 ${u.latest}`;
   const show_ = (u.available && !u.dismissed) || u.downloading || u.installing;
-  show($("updBanner"), show_);
+  show($("updBanner"), !!show_);
   if (!show_) return;
-  show($("updBarWrap"), u.downloading);
+  show($("updBarWrap"), !!u.downloading);
   show($("updGo"), !u.downloading && !u.installing);
   show($("updNotes"), !!u.notes && !u.downloading && !u.installing);
   show($("updClose"), !u.downloading && !u.installing);
@@ -918,6 +1006,10 @@ $("logPath").textContent = "%APPDATA%\\stampsort-rs\\stampsort.log";
 
 // 快捷键
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
+  if (e.ctrlKey && e.key.toLowerCase() === "f" && state.items.length) {
+    e.preventDefault(); $("search").focus(); $("search").select();
+  }
   if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); pick("files"); }
 });
 

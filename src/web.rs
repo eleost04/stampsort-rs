@@ -62,6 +62,7 @@ pub fn assets(path: &str, desktop: bool) -> Response {
         };
     }
     match (desktop, path) {
+        (_, "prints.svg") => asset!("image/svg+xml", "prints.svg"),
         (false, "") => asset!("text/html; charset=utf-8", "web/index.html"),
         (false, "app.js") => asset!("application/javascript", "web/app.js"),
         (false, "sw.js") => asset!("application/javascript", "web/sw.js"),

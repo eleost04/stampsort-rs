@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>stampsort 水印照片整理</title>
+<title>StampSort RS · 水印照片整理</title>
 <link rel="icon" href="/assets/icon.png">
 <link rel="stylesheet" href="/assets/app.css">
 </head>
@@ -32,10 +32,11 @@
 <div class="app">
   <header class="top">
     <img class="logo" src="/assets/icon.png" alt="">
-    <div class="brand"><b>stampsort</b><span>水印照片整理 · 6 寸打印</span></div>
+    <div class="brand"><b>StampSort <em>RS</em></b><span>水印照片整理</span></div>
     <div class="grow"></div>
+    <span id="engine" class="hidden"></span>
     <button id="ocrWarn" class="pill warn hidden" title="点击查看原因"><svg class="ic"><use href="#i-warn"/></svg>水印识别不可用</button>
-    <button class="icon-btn" id="setBtn" title="设置"><svg class="ic"><use href="#i-gear"/></svg></button>
+    <button class="icon-btn" id="setBtn" title="设置"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button>
   </header>
   <div class="banner hidden" id="updBanner">
     <svg class="ic"><use href="#i-sparkle"/></svg>
@@ -49,6 +50,10 @@
 
   <main class="body">
     <section class="workspace">
+      <div class="library-head hidden" id="libraryHead">
+        <h2>照片库</h2><div class="stats" id="stats" aria-live="polite"></div>
+        <button id="reviewNow" class="btn hidden">开始核验</button>
+      </div>
       <div class="toolbar" id="toolbar">
         <div class="menu-wrap">
           <button class="btn primary" id="addBtn"><svg class="ic"><use href="#i-add"/></svg>添加<svg class="ic sm"><use href="#i-down"/></svg></button>
@@ -58,11 +63,14 @@
             <button data-pick="zip"><svg class="ic"><use href="#i-zip"/></svg>压缩包…</button>
           </div>
         </div>
-        <div class="stats" id="stats"></div>
+        <input type="search" id="search" placeholder="搜索文件名或日期" aria-label="搜索文件名或日期" maxlength="160">
+        <button class="icon-btn" id="viewToggle" title="切换列表视图" aria-label="列表视图" aria-pressed="false">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10"/></svg>
+        </button>
         <div class="grow"></div>
         <div class="seg small" id="filter">
           <label><input type="radio" name="filter" value="all" checked>全部</label>
-          <label><input type="radio" name="filter" value="check">待核对<span class="badge hidden" id="checkCount"></span></label>
+          <label><input type="radio" name="filter" value="check">待核验<span class="badge hidden" id="checkCount"></span></label>
         </div>
         <button class="btn subtle" id="clearBtn" title="清空列表（不会删除原图）"><svg class="ic"><use href="#i-trash"/></svg>清空</button>
       </div>
@@ -70,28 +78,29 @@
       <div class="scroll" id="scroll">
         <div class="empty" id="empty">
           <div class="drop-card" id="dropCard">
-            <svg class="drop-art"><use href="#i-drop"/></svg>
-            <h2>把照片拖到这里</h2>
-            <p>支持从<b>微信</b>、资源管理器直接拖入，也可以 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴<br>文件夹、zip 压缩包都可以</p>
+            <img class="prints" src="/assets/prints.svg" alt="" draggable="false">
+            <h2>拖入照片，按水印时间整理</h2>
+            <p>支持照片、文件夹和 ZIP 压缩包，也可以按 <kbd>Ctrl + V</kbd> 粘贴</p>
             <div class="row">
-              <button class="btn primary" data-pick="files"><svg class="ic"><use href="#i-image"/></svg>添加照片…</button>
-              <button class="btn" data-pick="folder"><svg class="ic"><use href="#i-folder"/></svg>添加文件夹…</button>
-              <button class="btn" data-pick="zip"><svg class="ic"><use href="#i-zip"/></svg>添加压缩包…</button>
+              <button class="btn primary" data-pick="files"><svg class="ic"><use href="#i-image"/></svg>选择照片</button>
+              <button class="btn" data-pick="folder"><svg class="ic"><use href="#i-folder"/></svg>文件夹</button>
+              <button class="btn" data-pick="zip"><svg class="ic"><use href="#i-zip"/></svg>压缩包</button>
             </div>
           </div>
           <ol class="steps">
-            <li><b>1</b><span>加入照片<br><small>自动识别左下角水印时间</small></span></li>
-            <li><b>2</b><span>核对时间<br><small>没认出来的点开填写</small></span></li>
-            <li><b>3</b><span>导出<br><small>按 年/月/日 分类 + 6 寸打印 PDF</small></span></li>
+            <li><b>1</b><span>识别水印<small>读取照片上的日期和时间</small></span></li>
+            <li><b>2</b><span>核验时间<small>放大查看不确定的数字</small></span></li>
+            <li><b>3</b><span>导出照片<small>按日期分类或排版打印</small></span></li>
           </ol>
         </div>
         <div id="groups"></div>
-        <div class="filter-empty hidden" id="filterEmpty"><svg class="ic xl"><use href="#i-check"/></svg>没有需要核对的照片</div>
+        <div class="filter-empty hidden" id="filterEmpty"><svg class="ic xl"><use href="#i-check"/></svg><span id="emptyMessage">没有需要核验的照片</span></div>
       </div>
     </section>
 
     <aside class="panel">
-      <h3>导出设置</h3>
+      <h3><svg class="ic"><use href="#i-folder"/></svg>导出设置</h3>
+      <div class="panel-options">
       <div class="field">
         <label>处理内容</label>
         <div class="seg" id="mode">
@@ -109,7 +118,7 @@
         <p class="hint" id="layoutHint"></p>
       </div>
       <div class="field" data-for-print>
-        <label class="switch"><input type="checkbox" data-bool="pdf"><span class="track"></span>合成 PDF<small>每个日期文件夹一份，每页 6×4 英寸</small></label>
+        <label class="switch"><input type="checkbox" data-bool="pdf"><span class="track"></span>合成 PDF<small>按日期分组，每页一张 6 寸照片</small></label>
       </div>
       <div class="field">
         <label>保存到</label>
@@ -128,21 +137,28 @@
           <option value="flat">分类 / 年-月-日</option>
           <option value="custom">自定义…</option>
         </select>
-        <div class="example" id="example"></div>
+        <details><summary>查看导出路径示例</summary><div class="example" id="example"></div></details>
       </div>
-      <div class="grow"></div>
+      </div>
+      <div class="panel-action">
       <p class="summary" id="summary"></p>
       <button class="btn primary big" id="exportBtn" disabled>导出</button>
+      </div>
     </aside>
   </main>
 
   <div class="dropmask hidden" id="dropmask"><div><svg class="drop-art"><use href="#i-drop"/></svg><b>松开即可加入</b><span>照片、文件夹、zip 都可以</span></div></div>
-  <div class="toasts" id="toasts"></div>
+  <div class="toasts" id="toasts" role="status"></div>
 </div>
 
 <dialog id="viewer" class="viewer">
   <div class="v-head">
     <div class="v-title"><b id="vName"></b><span id="vPos"></span></div>
+    <div class="zoom-tools">
+      <button class="icon-btn small" id="zoomOut" aria-label="缩小">−</button>
+      <button id="zoomFit" title="恢复适应窗口大小">适应</button>
+      <button class="icon-btn small" id="zoomIn" aria-label="放大">+</button>
+    </div>
     <div class="seg small" id="vKind">
       <label><input type="radio" name="vkind" value="orig" checked>原图</label>
       <label><input type="radio" id="vStrip" name="vkind" value="strip">水印放大</label>
@@ -152,13 +168,13 @@
   </div>
   <div class="v-stage">
     <button class="nav prev" id="vPrev" title="上一张 (←)"><svg class="ic"><use href="#i-left"/></svg></button>
-    <div class="v-img" id="vImgWrap"><img id="vImg" alt=""><div class="spinner" id="vSpin"></div><span class="paper-tag hidden" id="vPaper">6×4 英寸 · 打印效果</span></div>
+    <div class="v-img" id="vImgWrap"><img id="vImg" alt="照片预览" draggable="false"><div class="spinner" id="vSpin"></div><span class="paper-tag hidden" id="vPaper">6×4 英寸 · 打印效果</span></div>
     <button class="nav next" id="vNext" title="下一张 (→)"><svg class="ic"><use href="#i-right"/></svg></button>
   </div>
   <div id="vVotes" class="hidden" aria-label="候选时间，选择后请确认保存"></div>
   <form class="v-foot" id="vForm">
     <div class="v-src" id="vSrc"></div>
-    <label class="v-time">拍摄时间
+    <label class="v-time">水印时间
       <input type="date" id="vDate" required>
       <input type="time" id="vClock">
     </label>
@@ -201,6 +217,7 @@
 
 <dialog id="setDlg" class="modal wide settings">
   <div class="dlg-head"><h2>设置</h2><button class="icon-btn " data-close title="关闭 (Esc)"><svg class="ic"><use href="#i-close"/></svg></button></div>
+  <nav class="set-nav" id="settingsNav" aria-label="设置分类"></nav>
   <div class="set-body">
     <section>
       <h3>导出</h3>
@@ -246,7 +263,7 @@
       <div class="set-row"><span>并行处理</span><select class="select" data-num="workers" id="workersSel"></select></div>
       <div class="set-row"><span></span><label class="switch"><input type="checkbox" data-bool="deduplicate"><span class="track"></span>导出时去重<small>文件内容和确认时间都相同的照片只导出一次，保留原件。</small></label></div>
       <div class="set-row"><span>水印识别</span><span>双模型并行 · 疑难复核</span></div>
-      <p class="hint">适用于 宽度至少 1200 像素的同模板 4∶3 横版照片。只认画面中的时间，读数冲突或不可靠时请手动核验。待核验照片不参与打印。</p>
+      <p class="hint">适用于宽度至少 1200 像素的同模板 4∶3 横版照片。只认画面中的时间，读数冲突或不可靠时请手动核验。待核验照片不参与打印。</p>
     </section>
     <section>
       <h3>更新</h3>
@@ -256,7 +273,7 @@
         <select class="select" data-str="updateSource"><option value="auto">自动（网盘优先，GitHub 备用）</option><option value="openlist">网盘</option><option value="github">GitHub</option></select></div>
     </section>
     <section>
-      <h3>其它</h3>
+      <h3>诊断</h3>
       <div class="set-row"><span>排查问题</span><div class="inline"><button class="btn small" id="openLogs">打开日志文件夹</button><button class="btn small" id="diagBtn2">拖放诊断</button></div></div>
       <p class="hint">从微信拖进来没反应时，点「拖放诊断」，把里面的记录发给开发者。</p>
     </section>

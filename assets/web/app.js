@@ -7,7 +7,7 @@ const store = {
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} },
 };
 
-let files = [];
+let files = [], offset = 0;
 let me = null;
 let pollTimer = null;
 let jobId = null;
@@ -30,6 +30,7 @@ async function init() {
   try {
     me = await api("/api/me");
   } catch { return; }
+  $("uploadLimit").textContent = `单批上限 ${fmtSize(me.maxUpload)} · 开始处理后上传到服务器`;
   show($("login"), false);
   show($("logout"), me.auth);
   show($("ocrWarn"), !me.ocr);
@@ -67,13 +68,41 @@ function addFiles(list) {
   $("files").textContent = files.length
     ? `已选 ${files.length - zips} 张照片${zips ? `、${zips} 个压缩包` : ""}，共 ${fmtSize(size)}`
     : "";
+  show($("selection"), files.length > 0);
+  const rows = document.createDocumentFragment();
+  if (offset >= files.length) offset = Math.max(0, offset - 100);
+  if (!files.length) offset = 0;
+  for (const [i,file] of files.slice(offset,offset+100).entries()) {
+    const row = document.createElement("div");
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    const remove = document.createElement("button");
+    remove.textContent = "移除";
+    remove.setAttribute("aria-label", "移除 " + file.name);
+    remove.onclick = () => { files.splice(offset+i,1); addFiles([]); };
+    row.append(name,remove);
+    rows.append(row);
+  }
+  if (files.length > 100) {
+    const pageButton = (text, step, disabled) => {
+      const button = document.createElement("button");
+      button.textContent = text;
+      button.disabled = disabled;
+      button.onclick = () => { offset += step; addFiles([]); $("queue").scrollTop = 0; };
+      return button;
+    };
+    rows.append(pageButton("上一页", -100, !offset),
+      `${offset/100 + 1} / ${Math.ceil(files.length/100)}`,
+      pageButton("下一页", 100, offset + 100 >= files.length));
+  }
+  $("queue").replaceChildren(rows);
   $("start").disabled = !files.length;
   if (me && size > me.maxUpload) {
     $("files").textContent += `（超过上限 ${fmtSize(me.maxUpload)}，请分批）`;
     $("start").disabled = true;
   }
 }
-const fmtSize = (n) => n > 1 << 30 ? (n / (1 << 30)).toFixed(1) + "GB" : n > 1 << 20 ? (n / (1 << 20)).toFixed(1) + "MB" : Math.ceil(n / 1024) + "KB";
+const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + "GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + "MB" : Math.ceil(n / 1024) + "KB";
 
 $("pickImg").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 $("pickZip").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
@@ -82,10 +111,15 @@ const drop = $("drop");
 ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
 
-document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", () => {
-  const mode = document.querySelector("input[name=mode]:checked").value;
-  show($("layoutRow"), mode !== "sort"); show($("extraRow"), mode !== "sort");
-}));
+$("clearFiles").onclick = () => { files = []; addFiles([]); };
+function updateOptions() {
+  const print = document.querySelector("input[name=mode]:checked").value !== "sort";
+  for (const id of ["layoutRow","extraRow","layoutTip"]) show($(id),print);
+  $("layoutTip").textContent = document.querySelector("input[name=layout]:checked").value === "crop"
+    ? "按 3∶2 裁切，保持画面比例。" : "减少顶部裁切，轻微压缩主体，保留水印比例。";
+}
+document.querySelectorAll("input[type=radio]").forEach(r => r.onchange = updateOptions);
+updateOptions();
 
 // ---------------------------------------------------------------- 上传
 $("start").onclick = () => {
@@ -124,7 +158,10 @@ $("start").onclick = () => {
 function resetProgress() {
   setBar(0); $("count").textContent = ""; $("eta").textContent = "";
   show($("jobMsg"), false); show($("download"), false); show($("again"), false); show($("cancel"));
-  $("list").innerHTML = "";
+  $("list").replaceChildren();
+  $("issuesOnly").checked = false;
+  show($("issues"), false);
+  lastResults = [];
 }
 const setBar = (p) => { $("barFill").style.width = Math.round(p * 100) + "%"; };
 
@@ -146,12 +183,14 @@ const SRC = { ocr: "水印", exif: "EXIF", filename: "文件名", mark: "已标�
 
 async function poll() {
   clearTimeout(pollTimer);
+  const active = jobId;
   let j;
   try {
-    j = await api(`/api/jobs/${jobId}`);
+    j = await api(`/api/jobs/${active}`);
+    if (active !== jobId) return;
   } catch (err) {
-    if (err.message === "需要登录") return;
-    store.set(LAST, null);
+    if (active !== jobId || err.message === "需要登录") return;
+    if (err.message === "任务不存在或已过期") store.set(LAST, null);
     return fail(err.message);
   }
   $("stage").textContent = STAGE[j.state] || j.state;
@@ -182,7 +221,14 @@ async function poll() {
   if (!finished) pollTimer = setTimeout(poll, 1000);
 }
 
+let lastResults = [];
+$("issuesOnly").onchange = () => renderList(lastResults);
 function renderList(results) {
+  lastResults = results;
+  const bad = results.filter(r => r.err || r.source === "none");
+  show($("issues"),bad.length > 0);
+  $("issueCount").textContent = bad.length;
+  if ($("issuesOnly").checked) results = bad;
   const frag = document.createDocumentFragment();
   for (const r of results) {
     const div = document.createElement("div");
@@ -192,12 +238,13 @@ function renderList(results) {
     name.className = "name"; name.textContent = r.name;
     const time = document.createElement("div");
     time.className = "time";
-    if (pending) time.textContent = "…";
+    if (r.err) time.textContent = "失败";
+    else if (pending) time.textContent = "…";
     else if (r.source) {
       time.textContent = r.time || "待核验";
       const tag = document.createElement("span");
       tag.className = "tag " + r.source; tag.textContent = SRC[r.source] || r.source;
-      time.append(tag);
+      if (r.time) time.append(tag);
     } else time.textContent = r.err ? "失败" : "完成";
     div.append(name, time);
     const note = [r.err, ...(r.warnings || [])].filter(Boolean).join("；");

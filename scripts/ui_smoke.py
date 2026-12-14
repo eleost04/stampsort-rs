@@ -1,0 +1,92 @@
+"""Run from the repository root with Playwright and a Linux release build."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+
+from playwright.sync_api import sync_playwright
+
+
+@contextmanager
+def serve(browser, *args):
+    with tempfile.TemporaryDirectory() as root:
+        env = dict(os.environ, STAMPSORT_CONFIG=root, STAMPSORT_DATA=root)
+        binary = Path(os.getenv("CARGO_TARGET_DIR", "target")) / "release/stampsort"
+        proc = subprocess.Popen([binary, *args], stdout=subprocess.PIPE, text=True, env=env)
+        context = browser.new_context()
+        try:
+            url = proc.stdout.readline().strip().split()[-1]
+            page = context.new_page()
+            page.set_default_timeout(12000)
+            page.goto(url)
+            yield page, context.request
+        finally:
+            context.close()
+            proc.send_signal(signal.SIGINT)
+            proc.wait(8)
+
+
+def check_layout(page, widths):
+    for w, h in widths:
+        page.set_viewport_size(dict(width=w, height=h))
+        assert not page.evaluate("""() => [...document.querySelectorAll(
+            'body, .workspace, .panel, .toolbar, .set-row, #upload, .opts, .top'
+        )].some(el => el.clientWidth && el.scrollWidth > el.clientWidth + 2)"""), (w, h)
+
+
+img = Path("tests/strip.png").resolve()
+errors = []
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+    with serve(browser, 'gui','--no-open') as (page,req):
+        page.on('pageerror',lambda e: errors.append(str(e)))
+        page.wait_for_selector('#engine')
+        assert not page.locator('#updBanner').is_visible()
+        page.wait_for_function('document.querySelector(".prints").naturalWidth > 0')
+        page.locator('#setBtn').click()
+        for i in [1,2,3,4,0]:
+            page.locator('#settingsNav button').nth(i).click()
+            assert page.locator('.set-body section:visible').count() == 1
+        page.keyboard.press('Escape')
+        req.post(page.url+'api/add/paths',data={'paths':[str(img),str(Path("assets/web/icon-192.png").resolve())]})
+        page.wait_for_selector('.card.bad')
+        page.wait_for_selector('.card:not(.bad):not(.pending)')
+        check_layout(page, [(390, 844), (820, 640), (2560, 1440), (1180, 800)])
+        page.keyboard.press('Control+f')
+        page.keyboard.type('2017-06')
+        assert page.locator('.card').count() == 1
+        page.locator('#viewToggle').click()
+        assert page.locator('.list-view .card').count() == 1
+        page.locator('.card').click()
+        page.locator('#zoomIn').click()
+        assert page.locator('#zoomFit').inner_text()=='150%'
+        page.locator('#zoomFit').click()
+        assert page.locator('#zoomFit').inner_text()=='适应'
+        page.keyboard.press('Escape')
+        page.locator('#reviewNow').click()
+        assert page.locator('#vName').inner_text()=='icon-192.png'
+        print('desktop controls passed')
+    with serve(browser, 'web','--addr','127.0.0.1:0','--password','ui-smoke') as (page,req):
+        check_layout(page, [(375, 812)])
+        page.on('pageerror',lambda e: errors.append(str(e)))
+        page.locator('#pw').fill('ui-smoke')
+        page.locator('#pw').press('Enter')
+        page.wait_for_selector('#upload:not(.hidden)')
+        page.evaluate("addFiles(Array.from({length:101},(_,i)=>new File(['test'], i + '.png')))")
+        page.get_by_text('下一页',exact=True).click()
+        page.get_by_text('移除',exact=True).first.click()
+        assert page.locator('#queue div').count() == 100
+        page.locator('#clearFiles').click()
+        assert page.locator('#start').is_disabled()
+        check_layout(page, [(1180, 800), (375, 812)])
+        page.set_input_files('#pickImg',[str(img),'assets/web/icon-192.png'])
+        page.locator('#start').click()
+        page.wait_for_selector('#download:not(.hidden)')
+        page.locator('#issuesOnly').check()
+        assert page.locator('#list .item').count() == 1
+        assert 'icon-192.png' in page.locator('#list').inner_text()
+        print('web controls passed')
+    assert not errors,errors
+    browser.close()
