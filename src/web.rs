@@ -168,7 +168,7 @@ fn make_zip(dir: &std::path::Path, dst: PathBuf) -> Result<()> {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(dst)?);
     for entry in walkdir::WalkDir::new(dir) {
         let f = entry?;
-        if !f.file_type().is_file() {
+        if !f.file_type().is_file() || f.file_name().to_string_lossy().starts_with(".待打印_") {
             continue;
         }
         zip.start_file(

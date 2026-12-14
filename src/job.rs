@@ -375,16 +375,6 @@ impl Export<'_> {
                 }
             }
         }
-        if o.move_files && !p.archived && !r.sorted.as_os_str().is_empty() {
-            let dst = self.root.join(&r.sorted);
-            if p.path.canonicalize()? != dst.canonicalize()? {
-                ensure!(
-                    photo::read_bytes(&p.path)? == data,
-                    "原文件已更改，取消移动"
-                );
-                fs::remove_file(&p.path)?;
-            }
-        }
         Ok(())
     }
     fn pdfs(&mut self, cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
@@ -421,6 +411,13 @@ impl Export<'_> {
             } else {
                 format!("{day}_")
             };
+            let prefix = format!("待打印_{date}{tag}");
+            let manifest = target(&self.root, &Path::new(&dir).join(format!(".{prefix}.json")))?;
+            let previous: BTreeMap<String, String> = fs::read(&manifest)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let mut current = BTreeMap::new();
             for (i, pages) in files.chunks(self.o.chunk).enumerate() {
                 ensure!(!cancel.load(Ordering::Relaxed), "已取消");
                 let part = if files.len() > self.o.chunk {
@@ -428,16 +425,87 @@ impl Export<'_> {
                 } else {
                     String::new()
                 };
-                let rel = Path::new(&dir).join(format!("待打印_{date}{tag}{part}.pdf"));
+                let name = format!("{prefix}{part}.pdf");
+                let rel = Path::new(&dir).join(&name);
                 let dst = target(&self.root, &rel)?;
                 let mut tmp = NamedTempFile::new_in(dst.parent().unwrap())?;
                 print::pdf(tmp.as_file_mut(), pages, portrait)?;
+                tmp.as_file().sync_all()?;
+                current.insert(name, digest(tmp.path())?);
                 tmp.persist(&dst)?;
                 out.push(rel);
             }
+            // Only retire this group's unchanged volumes from the previous successful run.
+            for (name, hash) in previous {
+                let Some(part) = name
+                    .strip_prefix(&prefix)
+                    .and_then(|s| s.strip_suffix(".pdf"))
+                else {
+                    continue;
+                };
+                if current.contains_key(&name)
+                    || !(part.is_empty()
+                        || part
+                            .strip_prefix('_')
+                            .is_some_and(|s| s.parse::<usize>().is_ok()))
+                {
+                    continue;
+                }
+                let old = target(&self.root, &Path::new(&dir).join(name))?;
+                if old.is_file() && digest(&old)? == hash {
+                    fs::remove_file(old)?;
+                }
+            }
+            atomic(&manifest, &serde_json::to_vec(&current)?)?;
         }
         Ok(out)
     }
+}
+fn digest(path: &Path) -> Result<String> {
+    use sha2::Digest;
+    let mut sha = sha2::Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut sha)?;
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+fn finish_moves(
+    o: &Options,
+    root: &Path,
+    photos: &[Photo],
+    rows: &[Row],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut pending = BTreeMap::new();
+    for (p, r) in photos.iter().zip(rows) {
+        if p.archived || p.date().is_none() || r.sorted.as_os_str().is_empty() {
+            continue;
+        }
+        let dst = root.join(&r.sorted);
+        if p.path.canonicalize()? == dst.canonicalize()? {
+            continue;
+        }
+        let data = photo::read_bytes(&p.path)?;
+        ensure!(
+            Some(photo::hash(&data)) == p.fingerprint,
+            "原文件已更改，取消移动"
+        );
+        let expected = if o.no_mark {
+            data
+        } else {
+            photo::mark(&data, p)?
+        };
+        ensure!(fs::read(&dst)? == expected, "分类副本校验失败，取消移动");
+        pending.insert(&p.path, p.fingerprint);
+    }
+    for (path, fingerprint) in pending {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        ensure!(
+            Some(photo::hash(&photo::read_bytes(path)?)) == fingerprint,
+            "原文件已更改，停止移动"
+        );
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 pub fn run(
     o: &Options,
@@ -543,6 +611,9 @@ pub fn run(
         }
         atomic(&target(&export.root, Path::new(&name))?, &csv.into_inner()?)?;
         sum.report = Some(name.into());
+    }
+    if o.move_files && sum.failed == 0 {
+        finish_moves(o, &export.root, photos, &sum.results, cancel)?;
     }
     Ok(sum)
 }

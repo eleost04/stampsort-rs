@@ -135,3 +135,47 @@ fn print_and_pdf() {
     assert!(dir.join("pdf/待打印_横版.pdf").is_file());
     assert!(!dir.join("pdf/time_6寸.jpg").exists());
 }
+
+#[test]
+fn report_failure_keeps_original() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::write(dir.join("time.png"), STRIP).unwrap();
+    fs::create_dir_all(dir.join("out/report.csv")).unwrap();
+    assert!(
+        !run(dir, &["sort", "time.png", "--move", "-o", "out"])
+            .status
+            .success()
+    );
+    assert!(dir.join("time.png").exists());
+    success(
+        dir,
+        &["sort", "time.png", "--move", "--no-report", "-o", "out"],
+    );
+    assert!(!dir.join("time.png").exists());
+}
+#[test]
+fn retire_only_owned_unchanged_volumes() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    for name in ["a.png", "b.png"] {
+        fs::write(dir.join(name), STRIP).unwrap();
+    }
+    let export = |chunk| {
+        success(
+            dir,
+            &[
+                "print", "a.png", "b.png", "--pdf", "--dpi", "60", "--chunk", chunk, "-o", "out",
+            ],
+        )
+    };
+    export("1");
+    let file = |s: &str| dir.join(format!("out/待打印_横版{s}.pdf"));
+    assert!(file("_1").exists() && file("_2").exists());
+    fs::write(file("_2"), "edited").unwrap();
+    fs::write(file("_3"), "other").unwrap();
+    export("3");
+    assert!(file("").exists() && !file("_1").exists());
+    assert_eq!(fs::read(file("_2")).unwrap(), b"edited");
+    assert_eq!(fs::read(file("_3")).unwrap(), b"other");
+}
